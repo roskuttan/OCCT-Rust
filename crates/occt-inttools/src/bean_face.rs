@@ -13,7 +13,7 @@ use occt_extrema2::gen_locate_ext_ps::GenLocateExtPS;
 use occt_extrema2::int_cs::{HInter, PatchBulge};
 use occt_geom::{CurveType, GeomAdaptorCurve, GeomCurve, GeomSurface, HSurface, Surface, SurfaceType};
 use occt_geomint::geom_int::adjust_periodic;
-use occt_gp::{elclib, elslib, precision, Ax1, Lin, Pnt, Vec3, XYZ};
+use occt_gp::{elclib, elslib, precision, Ax1, Circ, Lin, Pnt, Vec3, XYZ};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Face};
 
@@ -56,6 +56,39 @@ impl Default for BeanFaceIntersector {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The distance between a cone, sphere or torus and a circle round its axis, which is the same all along the circle.
+/// None if the circle or the surface is another one.
+fn gap_round_axis(circ: &Circ, sa: &SurfaceAdaptor) -> Result<Option<f64>> {
+    // From a point in the half-plane through the axis, at the distance rho from it and the height z, to the profile of
+    // the surface there. The part of the profile across the axis counts too.
+    let (axis, profile): (Ax1, Box<dyn Fn(f64, f64) -> f64>) = match sa.get_type()? {
+        SurfaceType::Sphere => {
+            let sphere = sa.sphere()?;
+            let r = sphere.radius();
+            let axis = Ax1::new(*sphere.location(), *circ.axis().direction());
+            (axis, Box::new(move |rho, z| rho.hypot(z) - r))
+        }
+        SurfaceType::Torus => {
+            let torus = sa.torus()?;
+            let (major, minor) = (torus.major_radius(), torus.minor_radius());
+            (*torus.axis(), Box::new(move |rho, z| (rho - major).hypot(z) - minor))
+        }
+        SurfaceType::Cone => {
+            let cone = sa.cone()?;
+            let (radius, (sin, cos)) = (cone.ref_radius(), cone.semi_angle().sin_cos());
+            (*cone.axis(), Box::new(move |rho, z| (rho - radius) * cos - z * sin))
+        }
+        _ => return Ok(None),
+    };
+    let (z, rho) = (Vec3::from_dir(axis.direction()), circ.radius());
+    let lean = Vec3::from_dir(circ.axis().direction()).crossed(&z).magnitude();
+    if Lin::new(axis).distance(circ.location()) + rho * lean > 0.01 * precision::confusion() {
+        return Ok(None);
+    }
+    let height = Vec3::from_points(axis.location(), circ.location()).dot(&z);
+    Ok(Some(profile(rho, height).abs().min(profile(-rho, height).abs())))
 }
 
 impl BeanFaceIntersector {
@@ -323,6 +356,14 @@ impl BeanFaceIntersector {
         let mut is_coincide = false;
         let mut has_intersection = true;
         let st = sa.get_type()?;
+
+        if ct == CurveType::Circle {
+            if let Some(gap) = gap_round_axis(&ca.circle()?, sa)? {
+                if gap > self.my_criteria + precision::confusion() {
+                    return Ok(true);
+                }
+            }
+        }
 
         if st == SurfaceType::Plane {
             let pln = sa.plane()?;
