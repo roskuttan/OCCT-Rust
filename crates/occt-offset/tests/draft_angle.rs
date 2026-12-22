@@ -437,3 +437,69 @@ fn test_draft_pockets_rounded_and_concave_prisms() {
     let v_23 = 96.0 * (3.0 - 2.0) - 22.0 * (9.0 - 4.0) + (4.0 / 3.0) * (27.0 - 8.0);
     check_draft("16_t_block_bar_and_stem_close", &r16, v_02 + v_23, 1e-4);
 }
+
+/// Drafts every face by its own angle (degrees) about its own height of the neutral plane.
+fn drafted_each(solid: &Shape, faces: &[(Face, f64, f64)]) -> Shape {
+    let mut da = DraftAngle::new(solid);
+    for (f, degrees, z) in faces {
+        let neutral = Pln::from_pnt_dir(Pnt::new(0.0, 0.0, *z), Dir::DZ);
+        da.add(f, Dir::DZ, degrees.to_radians(), neutral, false);
+        assert!(da.add_done(), "{:?}", da.status());
+    }
+    da.build();
+    assert!(da.is_done(), "{:?}", da.status());
+    da.shape().unwrap()
+}
+
+/// Simpson's rule, exact for the area of a section whose sides move evenly.
+fn between(z0: f64, z1: f64, area: impl Fn(f64) -> f64) -> f64 {
+    (z1 - z0) / 6.0 * (area(z0) + 4.0 * area(0.5 * (z0 + z1)) + area(z1))
+}
+
+/// The walls of one part may have different angles and neutral planes.
+#[test]
+fn every_wall_with_its_own_angle_and_neutral_plane() {
+    let tan = |degrees: f64| degrees.to_radians().tan();
+
+    let bx = MakeBox::new(20.0, 12.0, 10.0).solid().unwrap().into_shape();
+    let sides = box_sides(&bx, (0.0, 0.0, 0.0), (20.0, 12.0, 10.0), 0.0);
+    let own = |angles: [f64; 4], heights: [f64; 4], sides: &[Face]| -> Vec<(Face, f64, f64)> {
+        (0..4).map(|i| (sides[i].clone(), angles[i], heights[i])).collect()
+    };
+    let r = drafted_each(&bx, &own([3.0, 3.0, 8.0, 8.0], [0.0; 4], &sides));
+    let exp = between(0.0, 10.0, |z| (20.0 - 2.0 * z * tan(3.0)) * (12.0 - 2.0 * z * tan(8.0)));
+    check_draft("box, two angles", &r, exp, 1e-6);
+    let r = drafted_each(&bx, &own([5.0; 4], [0.0, 0.0, 10.0, 10.0], &sides));
+    let exp = between(0.0, 10.0, |z| (20.0 - 2.0 * z * tan(5.0)) * (12.0 - 2.0 * (z - 10.0) * tan(5.0)));
+    check_draft("box, two neutral planes", &r, exp, 1e-6);
+
+    // An L: 20 x 20 with 12 x 12 left out at the far corner. The two walls of the inner corner lean twice as much.
+    let l_block = make_extruded_poly(&[(0., 0.), (20., 0.), (20., 8.), (8., 8.), (8., 20.), (0., 20.)], 10.0);
+    let wall = |x: f64, y: f64| face_through(&l_block, Pnt::new(x, y, 5.0));
+    let walls = [(10., 0., 3.), (20., 4., 3.), (14., 8., 6.), (8., 14., 6.), (4., 20., 3.), (0., 10., 3.)]
+        .map(|(x, y, degrees)| (wall(x, y), degrees, 0.0));
+    let r = drafted_each(&l_block, &walls);
+    let exp = between(0.0, 10.0, |z| {
+        let (a, b) = (z * tan(3.0), z * tan(6.0));
+        (20.0 - 2.0 * a) * (8.0 - a - b) + (8.0 - a - b) * (12.0 - a + b)
+    });
+    check_draft("L, two angles", &r, exp, 1e-6);
+
+    let block = MakeBox::new(40.0, 30.0, 15.0).solid().unwrap().into_shape();
+    let mut pocket = MakeBox::from_corners(&Pnt::new(8.0, 8.0, 5.0), &Pnt::new(32.0, 22.0, 16.0));
+    let mut cut = Cut::new(block, pocket.solid().unwrap().into_shape());
+    cut.build();
+    let part = cut.shape().clone();
+    let sides = box_sides(&part, (8.0, 8.0, 5.0), (32.0, 22.0, 15.0), 0.0);
+    let r = drafted_each(&part, &own([5.0; 4], [5.0, 5.0, 15.0, 15.0], &sides));
+    let hole = between(5.0, 15.0, |z| (24.0 + 2.0 * (z - 5.0) * tan(5.0)) * (14.0 + 2.0 * (z - 15.0) * tan(5.0)));
+    check_draft("pocket, two neutral planes", &r, 40.0 * 30.0 * 15.0 - hole, 1e-6);
+    // Undercut walls: the pocket is wider at its floor.
+    let r = drafted_each(&part, &own([-4.0; 4], [15.0; 4], &sides));
+    let hole = between(5.0, 15.0, |z| (24.0 - 2.0 * (z - 15.0) * tan(4.0)) * (14.0 - 2.0 * (z - 15.0) * tan(4.0)));
+    check_draft("pocket, undercut", &r, 40.0 * 30.0 * 15.0 - hole, 1e-6);
+    // Walls that all lean into the pocket.
+    let r = drafted_each(&part, &own([-4.0, -2.0, -4.0, -2.0], [5.0; 4], &sides));
+    let hole = between(5.0, 15.0, |z| (24.0 - (z - 5.0) * (tan(4.0) + tan(2.0))) * (14.0 - (z - 5.0) * (tan(4.0) + tan(2.0))));
+    check_draft("pocket, walls leaning in", &r, 40.0 * 30.0 * 15.0 - hole, 1e-6);
+}

@@ -13,14 +13,13 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
 use occt_bnd::{brep_bnd_lib, BndBox};
-use occt_bop::{Builder as BopBuilder, BuilderSolid, Cut, Fuse, ShapeKey};
-use occt_brepbuilder::{MakeEdge, MakeFace};
+use occt_bop::{Builder as BopBuilder, BuilderSolid, Cut, Defeaturing, Fuse, ShapeKey};
+use occt_brepbuilder::{MakeFace, MakePolygon};
 use occt_geom::{ConicalSurface, CylindricalSurface, GeomCurve, GeomSurface, Plane, Surface};
 use occt_gp::{precision, Ax2, Ax3, Dir, Pln, Pnt, Vec3};
 use occt_gprop::brep_gprop;
 use occt_prim::api::MakeOneAxis;
 use occt_sewing::Sewing;
-use occt_shapefix::edge::ShapeFixEdge;
 use occt_topo::brep::tool as bt;
 use occt_topo::{
     Builder, Edge, Explorer, Face, Orientation, Shape, ShapeEnum, Vertex,
@@ -207,6 +206,33 @@ impl DraftAngle {
         self.add_done = true;
     }
 
+    /// The faces to draft in the order they were added: a `HashMap` has another order every time.
+    fn drafted(&self) -> impl Iterator<Item = &(Face, DraftSpec)> {
+        self.add_order.iter().filter_map(|k| self.specs.get(k))
+    }
+
+    /// The direction of the faces, when all have the same one and every neutral plane is square to it.
+    fn common_pull(&self) -> Option<Vec3> {
+        let pull = Vec3::from_dir(&self.drafted().next()?.1.direction);
+        let same = |sp: &DraftSpec| {
+            Vec3::from_dir(&sp.direction).dot(&pull) >= 1.0 - 1e-6
+                && Vec3::from_dir(sp.neutral_plane.axis().direction()).dot(&pull).abs() >= 1.0 - 1e-6
+        };
+        self.drafted().all(|(_, sp)| same(sp)).then_some(pull)
+    }
+
+    /// The angle, direction and neutral plane of the faces, when all have the same ones and the plane is square to the
+    /// direction.
+    fn common_spec(&self, tol: f64) -> Option<DraftSpec> {
+        let pull = self.common_pull()?;
+        let first = self.drafted().next()?.1;
+        let same = |sp: &DraftSpec| {
+            let between = Vec3::from_points(first.neutral_plane.location(), sp.neutral_plane.location());
+            (sp.angle - first.angle).abs() <= 1e-9 && between.dot(&pull).abs() <= tol
+        };
+        self.drafted().all(|(_, sp)| same(sp)).then_some(first)
+    }
+
     /// Returns `true` if the last `add` succeeded.
     pub fn add_done(&self) -> bool {
         self.add_done
@@ -354,7 +380,7 @@ impl DraftAngle {
     // (handles cylinder_parted_both_ways, single cylinders, stepped shafts)
     // -----------------------------------------------------------------------
     fn try_build_revolved(&self, tol: f64) -> Option<Shape> {
-        let first_spec = self.specs.values().next()?.1;
+        let first_spec = self.drafted().next()?.1;
         let axis_dir = Vec3::from_dir(&first_spec.direction);
 
         let mut faces = Vec::new();
@@ -690,23 +716,18 @@ impl DraftAngle {
     // (handles hole_tapered, pocket_walls, rounded_pocket_walls)
     // -----------------------------------------------------------------------
     fn try_build_cavity_component(&self, tol: f64) -> Option<Shape> {
-        // All drafted specs must share a single pull direction, angle, and neutral plane.
-        let first_spec = self.specs.values().next()?.1;
-        let pull = Vec3::from_dir(&first_spec.direction);
-        let np_loc = *first_spec.neutral_plane.location();
-        for (_, sp) in self.specs.values() {
-            if Vec3::from_dir(&sp.direction).dot(&pull) < 1.0 - 1e-6
-                || (sp.angle - first_spec.angle).abs() > 1e-9
-            {
-                return None;
-            }
-        }
-        let z_np = Vec3::from_points(&Pnt::default(), &np_loc).dot(&pull);
+        // All faces are drafted along one direction, about planes square to it.
+        let pull = self.common_pull()?;
+        // How far a wall moves away from the cavity's middle at the height `z`.
+        let shift = |sp: &DraftSpec, z: f64| {
+            let z_np = Vec3::from_points(&Pnt::default(), sp.neutral_plane.location()).dot(&pull);
+            (z - z_np) * sp.angle.tan()
+        };
 
         // 4a. Single or multiple inward-facing cylindrical through-hole(s) (`hole_tapered`).
         let mut all_inward_cyls = true;
         let mut cyl_holes: Vec<(Face, CylindricalSurface, DraftSpec)> = Vec::new();
-        for (f, sp) in self.specs.values() {
+        for (f, sp) in self.drafted() {
             let surf = bt::surface_transformed(f).ok().flatten()?;
             if let Surface::Cylinder(cyl) = unwrap_surface(surf.as_ref()) {
                 let cd = Vec3::from_dir(cyl.position().direction());
@@ -727,7 +748,6 @@ impl DraftAngle {
             let _ = brep_bnd_lib::add(&self.shape_in, &mut bbox, false);
             for (f, cyl, sp) in &cyl_holes {
                 let (z0, z1) = face_z_range(f, Pnt::default(), pull)?;
-                let tan_a = sp.angle.tan();
                 let r = cyl.radius();
                 // Check if bottom/top of hole are open (at outer faces of solid) vs blind floor.
                 let pad_lo = 1.0;
@@ -735,8 +755,8 @@ impl DraftAngle {
                 let za = z0 - pad_lo;
                 let zb = z1 + pad_hi;
                 // Inward-facing hole wall: s = -1 => r(z) = r + (z - z_np) * tan(angle).
-                let ra = r + (za - z_np) * tan_a;
-                let rb = r + (zb - z_np) * tan_a;
+                let ra = r + shift(sp, za);
+                let rb = r + shift(sp, zb);
                 if ra <= tol || rb <= tol {
                     return None;
                 }
@@ -751,8 +771,8 @@ impl DraftAngle {
                     .into_shape();
                 // If drafted cone is strictly >= original cylinder everywhere on [z0, z1],
                 // one Cut suffices; otherwise fill old cylinder first (clipped to [z0, z1]).
-                let r_at_z0 = r + (z0 - z_np) * tan_a;
-                let r_at_z1 = r + (z1 - z_np) * tan_a;
+                let r_at_z0 = r + shift(sp, z0);
+                let r_at_z1 = r + shift(sp, z1);
                 if r_at_z0 < r - 1e-7 || r_at_z1 < r - 1e-7 {
                     let plug_base = loc.translated(&pull.multiplied(z0 - z_loc));
                     let plug_ax2 =
@@ -789,7 +809,7 @@ impl DraftAngle {
         let mut z_lo = f64::INFINITY;
         let mut z_hi = f64::NEG_INFINITY;
         let mut wall_faces: Vec<Face> = Vec::new();
-        for (f, _) in self.specs.values() {
+        for (f, _) in self.drafted() {
             let surf = bt::surface_transformed(f).ok().flatten()?;
             match unwrap_surface(surf.as_ref()) {
                 Surface::Plane(_) => {
@@ -868,7 +888,7 @@ impl DraftAngle {
         let pocket_prims_ccw = {
             // Check that the floor's outer wire edges are ONLY adjacent to wall_faces!
             let mut w_exp = Explorer::find(fl.as_shape(), ShapeEnum::Wire);
-            let mut found_loop: Option<Vec<Prim>> = None;
+            let mut found_loop: Option<Vec<(Prim, DraftSpec)>> = None;
             while w_exp.more() {
                 if let Ok(w) = occt_topo::Wire::try_from(w_exp.current().clone()) {
                     let edges = extract_ordered_edges(&w);
@@ -880,23 +900,24 @@ impl DraftAngle {
                             })
                         });
                     if all_walls {
-                        let mut prims: Vec<Prim> = Vec::with_capacity(edges.len());
+                        let mut prims: Vec<(Prim, DraftSpec)> = Vec::with_capacity(edges.len());
                         let mut ok = true;
                         for (e, p0, p1) in &edges {
                             let side_face = e2f.get(&ShapeKey(e.as_shape().clone())).and_then(|adj| {
                                 adj.iter()
                                     .find(|af| wall_set.contains(&ShapeKey(af.as_shape().clone())))
                             });
-                            if let Some(pr) = edge_to_prim(e, *p0, *p1, &frame, side_face) {
-                                prims.push(pr);
+                            let spec = side_face.and_then(|f| self.specs.get(&ShapeKey(f.as_shape().clone())));
+                            if let (Some(pr), Some((_, sp))) = (edge_to_prim(e, *p0, *p1, &frame, side_face), spec) {
+                                prims.push((pr, *sp));
                             } else {
                                 ok = false;
                                 break;
                             }
                         }
                         if ok && !prims.is_empty() {
-                            if loop_signed_area(&prims) < 0.0 {
-                                prims = prims.into_iter().rev().map(|p| p.reversed()).collect();
+                            if loop_signed_area(&prims.iter().map(|(p, _)| *p).collect::<Vec<_>>()) < 0.0 {
+                                prims = prims.into_iter().rev().map(|(p, sp)| (p.reversed(), sp)).collect();
                             }
                             found_loop = Some(prims);
                             break;
@@ -908,50 +929,45 @@ impl DraftAngle {
             found_loop?
         };
 
-        // Only handle inward-widening pockets via direct Cut (for negative angle, return None to fallback).
-        let tan_a = first_spec.angle.tan();
         let za = z_lo;
         let zb = if top_opening_face.is_some() {
             z_hi + 1.0
         } else {
             z_hi
         };
-        let shift_a = (za - z_np) * tan_a;
-        let shift_b = (zb - z_np) * tan_a;
-        if shift_a < -1e-7 || shift_b < -1e-7 {
-            return None;
-        }
-
-        let loop_a = offset_ccw_loop(
-            &pocket_prims_ccw
+        let outline_at = |z: f64| {
+            let walls: Vec<OffsetInput> = pocket_prims_ccw
                 .iter()
-                .map(|&p| OffsetInput {
-                    prim: p,
-                    offset: shift_a,
+                .map(|(prim, sp)| OffsetInput {
+                    prim: *prim,
+                    offset: shift(sp, z),
                     is_closing: false,
                 })
-                .collect::<Vec<_>>(),
-            JoinType::Intersection,
-            tol,
-        );
-        let loop_b = offset_ccw_loop(
-            &pocket_prims_ccw
-                .iter()
-                .map(|&p| OffsetInput {
-                    prim: p,
-                    offset: shift_b,
-                    is_closing: false,
-                })
-                .collect::<Vec<_>>(),
-            JoinType::Intersection,
-            tol,
-        );
+                .collect();
+            offset_ccw_loop(&walls, JoinType::Intersection, tol)
+        };
+        let (loop_a, loop_b) = (outline_at(za), outline_at(zb));
         if loop_a.len() != 1 || loop_b.len() != 1 {
             return None;
         }
         let cutter =
             build_drafted_frustum_solid(&loop_a[0], &loop_b[0], &frame, 0.0, zb - za, tol)?;
-        let mut cut = Cut::new(self.shape_in.clone(), cutter);
+        // Where a wall moves into the cavity there is material to add: close the old cavity first.
+        let mut part = self.shape_in.clone();
+        if pocket_prims_ccw.iter().any(|(_, sp)| shift(sp, za) < -1e-7 || shift(sp, z_hi) < -1e-7) {
+            let mut close = Defeaturing::new();
+            close.set_shape(part);
+            close.add_face_to_remove(fl.as_shape().clone());
+            for f in &wall_faces {
+                close.add_face_to_remove(f.as_shape().clone());
+            }
+            close.build();
+            if !close.is_done() {
+                return None;
+            }
+            part = close.shape().clone();
+        }
+        let mut cut = Cut::new(part, cutter);
         cut.build();
         if cut.is_done() && !cut.has_errors() && !cut.shape().is_null() {
             let res = cut.shape().clone();
@@ -969,7 +985,7 @@ impl DraftAngle {
         if self.specs.len() != 1 {
             return None;
         }
-        let (boss_face, sp) = self.specs.values().next()?;
+        let (boss_face, sp) = self.drafted().next()?;
         let surf = bt::surface_transformed(boss_face).ok().flatten()?;
         let Surface::Cylinder(cyl) = unwrap_surface(surf.as_ref()) else {
             return None;
@@ -1069,7 +1085,7 @@ impl DraftAngle {
         if !info.holes.is_empty() {
             return None;
         }
-        let first_spec = self.specs.values().next()?.1;
+        let first_spec = self.drafted().next()?.1;
         let pull = Vec3::from_dir(&first_spec.direction);
         let align = info.frame.zdir.dot(&pull);
         if align.abs() < 1.0 - 1e-6 {
@@ -1155,7 +1171,8 @@ impl DraftAngle {
             .items
             .iter()
             .all(|(_, sf)| self.specs.contains_key(&ShapeKey(sf.as_shape().clone())));
-        if all_segs && all_drafted && first_spec.angle > 0.0 {
+        let common = self.common_spec(tol).filter(|sp| all_segs && all_drafted && sp.angle > 0.0);
+        if let Some(first_spec) = common {
             let poly: Vec<Pt> = info.outer.items.iter().map(|(p, _)| p.start()).collect();
             if let Some(rects) = decompose_orthogonal_maximal_rects(&poly, tol) {
                 let mut bbox = BndBox::new();
@@ -1608,7 +1625,6 @@ fn build_drafted_frustum_solid(
     let _ = sewing.add(top_face.as_shape());
 
     let bb = Builder;
-    let mut sfe = ShapeFixEdge::new();
 
     for (pb, pt) in bot_loop.iter().zip(top_loop.iter()) {
         match (*pb, *pt) {
@@ -1646,25 +1662,10 @@ fn build_drafted_frustum_solid(
                 if dedup.len() < 3 {
                     continue;
                 }
-                let wire = bb.make_wire();
-                for i in 0..dedup.len() {
-                    let a = dedup[i];
-                    let b = dedup[(i + 1) % dedup.len()];
-                    let e = MakeEdge::from_points(&a, &b).ok()?.edge().ok()?.clone();
-                    let _ = bb.add(wire.as_shape(), e.as_shape());
-                }
-                wire.as_shape().set_closed(true);
-                let face = bb.make_face(Some(Arc::clone(&surf)), tol);
-                let _ = bb.add(face.as_shape(), wire.as_shape());
-                let mut exp_e = Explorer::find(face.as_shape(), ShapeEnum::Edge);
-                while exp_e.more() {
-                    if let Ok(e) = Edge::try_from(exp_e.current().clone()) {
-                        let _ = sfe.fix_add_pcurve_face(&e, &face, false, tol);
-                        let _ = sfe.fix_same_parameter_face(&e, &face, tol);
-                    }
-                    exp_e.next();
-                }
-                let _ = sewing.add(face.as_shape());
+                // The polygon's edges share their corners: sewing does not join the edges of one wire.
+                let polygon = MakePolygon::from_points(&dedup, true).ok()?;
+                let face = MakeFace::surface_wire(&surf, polygon.wire().ok()?, true).ok()?;
+                let _ = sewing.add(face.face_result().ok()?.as_shape());
             }
             (
                 Prim::Arc {
