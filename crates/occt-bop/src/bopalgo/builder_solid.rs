@@ -542,7 +542,8 @@ fn fast_is_hole_shell_extremal_plane(shell: &Shape) -> Option<bool> {
         match surf.as_ref() {
             Surface::Plane(pl) => {
                 let mut n = *pl.axis().direction();
-                if f.as_shape().orientation() == Orientation::Reversed {
+                // The normal of a mirrored plane runs against its axis: its frame is left-handed.
+                if (f.as_shape().orientation() == Orientation::Reversed) == pl.position().direct() {
                     n.reverse();
                 }
                 let p = pl.location();

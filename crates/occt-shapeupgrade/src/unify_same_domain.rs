@@ -821,14 +821,16 @@ impl UnifySameDomain {
                     let (orig_s, orig_loc) = tool::surface(&orig_f);
                     if let Some(os) = orig_s {
                         if let Surface::Plane(opln) = clear_rts(os).as_ref() {
-                            let mut n_orig = *opln.axis().direction();
+                            // The normal of a mirrored plane runs against its axis.
+                            let normal = |p: &Plane| if p.position().direct() { *p.axis().direction() } else { p.axis().direction().reversed() };
+                            let mut n_orig = normal(opln);
                             if !orig_loc.is_identity() {
                                 n_orig = n_orig.transformed(orig_loc.transformation());
                             }
                             if orig_f.orientation() == Orientation::Reversed {
                                 n_orig = n_orig.reversed();
                             }
-                            let mut n_new = *pln.axis().direction();
+                            let mut n_new = normal(pln);
                             if final_face.orientation() == Orientation::Reversed {
                                 n_new = n_new.reversed();
                             }

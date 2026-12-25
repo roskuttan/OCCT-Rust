@@ -4,7 +4,8 @@
 
 use occt_bop::{Common, Cut, Fuse};
 use occt_check::Analyzer;
-use occt_gp::{Ax2, Dir, Pnt};
+use occt_brepbuilder2::modifier::Transform;
+use occt_gp::{Ax2, Dir, Pnt, Trsf};
 use occt_gprop::brep_gprop;
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_shapeupgrade::UnifySameDomain;
@@ -55,6 +56,13 @@ fn fuse(a: &Shape, b: &Shape) -> Shape {
 
 fn common(a: &Shape, b: &Shape) -> Shape {
     let mut op = Common::new(a.clone(), b.clone());
+    op.build();
+    assert!(op.is_done());
+    op.shape().clone()
+}
+
+fn cut(a: &Shape, b: &Shape) -> Shape {
+    let mut op = Cut::new(a.clone(), b.clone());
     op.build();
     assert!(op.is_done());
     op.shape().clone()
@@ -142,4 +150,28 @@ fn rings_of_a_plane() {
         op.shape().clone()
     };
     check(&unified(&fuse(&tube(2., 4.), &tube(4., 7.))), 3. * PI * 45., 4);
+}
+
+fn mirrored(s: &Shape) -> Shape {
+    let across = Trsf::mirror_ax2(&Ax2::new(Pnt::default(), Dir::DX, Dir::DY).unwrap());
+    Transform::new(s, &across, true).unwrap().shape().unwrap().clone()
+}
+
+/// The planes and walls of a mirrored solid have left-handed frames. United with the plain ones they still face outwards.
+#[test]
+fn a_half_and_its_mirror_image() {
+    let right = block([0., -20., -20.], [20., 20., 20.]);
+    let angle = fuse(&block([-9., -5., 0.], [9., 5., 2.]), &block([-9., 3., 0.], [9., 5., 8.]));
+    for (what, s, volume, faces) in [
+        ("a block", block([-4., -3., 0.], [4., 3., 2.]), 96., 6),
+        ("an angle", unified(&angle), 18. * (20. + 12.), 8),
+        ("a drilled block", cut(&block([-6., -6., 0.], [6., 6., 2.]), &cylinder(-1., 3., 9.)), 2. * (144. - 9. * PI), 7),
+        ("a rod", cylinder(1., 5., 6.), 150. * PI, 3),
+    ] {
+        let half = common(&s, &right);
+        for (way, whole) in [("plain first", fuse(&half, &mirrored(&half))), ("mirrored first", fuse(&mirrored(&half), &half)), ("all mirrored", mirrored(&fuse(&half, &mirrored(&half))))] {
+            println!("{what}, {way}");
+            check(&unified(&whole), volume, faces);
+        }
+    }
 }
