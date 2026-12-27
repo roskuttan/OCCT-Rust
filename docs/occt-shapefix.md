@@ -96,6 +96,10 @@ Single-threaded, best of 5 runs, `N = 1024`, splitmix64 seed `0x5F1B0001` (`orac
 
 Note: the very low Rust timings on `root_limit_tol` and `wire_segment_patch` reflect tighter inlining/LLVM optimization compared with cross-DSO virtual calls into `libTKShHealing.so`.
 
+## Holes in `fix_orientation`
+
+Whether a wire is inside another is judged against the state of the far point (`FClass2d::perform_infinite_point`), as in OCCT. A wire that is already turned as a hole has everything outside it "in" its own face, so testing for `In` alone flipped correct outlines.
+
 ## Not ported, partial stubs, and follow-ups
 
 - **`ShapeConstruct` upstream gap**: `ShapeConstruct_ProjectCurveOnSurface` and `ShapeConstruct::JoinCurves` are not yet in `occt-shapeanalysis`. `src/project_curve.rs` provides a private subset for `ShapeFix_Edge::fix_add_pcurve`. `ShapeFix_Wireframe::merge_small_edges` supports `mode_drop = true` and sets `Status::Fail1` when `mode_drop = false` (full curve joining deferred).

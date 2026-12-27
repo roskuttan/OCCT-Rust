@@ -431,6 +431,10 @@ impl ShapeFixFace {
             let Ok(fc) = FClass2d::new(&sf, self.root.precision()) else {
                 continue;
             };
+            // A wire turned as a hole has the far points inside its face: what counts is being on the other side.
+            let Ok(far) = fc.perform_infinite_point() else {
+                continue;
+            };
             for j in 0..n {
                 if i == j {
                     continue;
@@ -442,7 +446,7 @@ impl ShapeFixFace {
                         if let (Some(c2d), f, l) = sae.pcurve_face(&e, &face_fwd, true) {
                             if let Ok(pt) = c2d.value((f + l) * 0.5) {
                                 if let Ok(st) = fc.perform(&pt, false) {
-                                    if st == State::In {
+                                    if st != State::On && st != far {
                                         is_inner[j] = !is_inner[j];
                                     }
                                 }

@@ -24,6 +24,7 @@ use occt_shapeanalysis::shape_build::ShapeBuildReShape;
 use occt_shapefix::{ShapeFixFace, ShapeFixShell};
 use occt_topo::brep::tool;
 use occt_topo::top_tools::{IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, MapOfShape};
+use crate::union_closed_faces::{union_closed_faces, ClosedUnion};
 use occt_topo::{top_exp, Builder, Edge, Face, Location, Orientation, Shape, ShapeEnum, Vertex, Wire};
 
 use crate::union_edge::{changed_faces, give_pcurve, onto_one_turn, same_cover, union_edge};
@@ -689,8 +690,18 @@ impl UnifySameDomain {
             let new_face_fwd = Face::from_shape_unchecked(new_face_raw.oriented(Orientation::Forward));
             let is_plane = matches!(final_surf.as_ref(), Surface::Plane(_));
 
+            // Faces that go round a closed surface keep their seam.
+            let closed_face = match union_closed_faces(&faces, &final_surf, &final_loc, self.lin_tol) {
+                // Apart: also faces of an open strip whose curves stand on different turns, which the way below unites.
+                ClosedUnion::NotClosed | ClosedUnion::Apart => None,
+                ClosedUnion::One(f, seams) => {
+                    removed_edges.retain(|e| !seams.iter().any(|s| s.is_same(e)));
+                    Some(f)
+                }
+            };
+
             // Special case: merging cylindrical faces into a single closed 2π cylinder with seam edge.
-            if let Surface::Cylinder(cyl_surf) = final_surf.as_ref() {
+            if let (Surface::Cylinder(cyl_surf), None) = (final_surf.as_ref(), &closed_face) {
                 if let Some((full_cyl_face, bot_old, bot_new, top_old, top_new)) =
                     try_build_closed_cylinder_face(
                         cyl_surf,
@@ -748,16 +759,17 @@ impl UnifySameDomain {
                 }
             }
 
-            if !is_plane && !boundary_edges.iter().filter_map(crate::as_edge).all(|e| give_pcurve(&e, &new_face_fwd)) {
+            if !is_plane && closed_face.is_none() && !boundary_edges.iter().filter_map(crate::as_edge).all(|e| give_pcurve(&e, &new_face_fwd)) {
                 continue;
             }
 
             // Chain boundary edges into closed wires.
-            let wires = build_wires_from_edges(&boundary_edges);
-            if wires.is_empty() {
+            let wires = if closed_face.is_some() { Vec::new() } else { build_wires_from_edges(&boundary_edges) };
+            if wires.is_empty() && closed_face.is_none() {
                 continue;
             }
 
+            let new_face_fwd = closed_face.map_or(new_face_fwd, |f| f.oriented(Orientation::Forward));
             // On a surface of its own, so that no other face on the old one gets the curves moved here.
             let new_face_fwd = match onto_one_turn(&wires, &new_face_fwd) {
                 None => new_face_fwd,
@@ -987,7 +999,10 @@ impl UnifySameDomain {
         // The merged edges' curves stand where the curves they replace stood. This would bring each wire into the
         // surface's own range by itself, and a hole apart from the edge round it (OCCT leaves it on).
         sff.fix_wire_tool_mut().set_fix_shifted_mode(0);
-        sff.perform();
+        // A whole torus is all seams: there is nothing to repair, and the repair would turn them.
+        if !all_seams(&face) {
+            sff.perform();
+        }
         let new_f: Shape = sff.face().clone().into();
         if !new_f.is_same(&f_s) {
             self.context.replace(&f_s, &new_f);
@@ -1130,7 +1145,7 @@ impl UnifySameDomain {
     }
 
     fn fill_history(&mut self) {
-        let Some(ref mut hist) = self.history else {
+        let Some(mut hist) = self.history.take() else {
             return;
         };
         let ctx_hist = self.context.history();
@@ -1163,18 +1178,25 @@ impl UnifySameDomain {
                 .get(&ShapeKey(a_s.clone()))
                 .unwrap_or(a_s);
             if map_result.contains(lookup_s) {
+                // In the safe mode what was not touched is a copy as well.
+                if !lookup_s.is_same(a_s) {
+                    usd_hist.add_modified(a_s, lookup_s);
+                }
                 continue;
             }
-            let images = ctx_hist.modified(lookup_s);
-            if images.is_empty() {
-                usd_hist.remove(a_s);
-                continue;
+            let mut images = ctx_hist.modified(lookup_s).to_vec();
+            if images.is_empty() && !ctx_hist.is_removed(lookup_s) {
+                images.push(lookup_s.clone());
             }
             let mut removed = true;
-            for img in images {
-                if map_result.contains(img) {
-                    if !img.is_same(lookup_s) {
-                        usd_hist.add_modified(a_s, img);
+            for mut img in images {
+                if !map_result.contains(&img) {
+                    // A shape made again because a part of it was replaced: the context knows the new one.
+                    img = self.context.apply(&img);
+                }
+                if !img.is_null() && img.shape_type() == a_s.shape_type() && map_result.contains(&img) {
+                    if !img.is_same(a_s) {
+                        usd_hist.add_modified(a_s, &img);
                     }
                     removed = false;
                 }
@@ -1185,6 +1207,7 @@ impl UnifySameDomain {
         }
 
         hist.merge(&usd_hist);
+        self.history = Some(hist);
     }
 }
 
@@ -1684,6 +1707,18 @@ fn is_same_sets(s1: Option<&HashSet<ShapeKey>>, s2: Option<&HashSet<ShapeKey>>) 
         (Some(a), Some(b)) => a == b,
         _ => false,
     }
+}
+
+/// Whether every edge of a face is on a seam of it, as those of a whole torus are.
+fn all_seams(f: &Face) -> bool {
+    let mut ex = top_exp::Explorer::new(f.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
+    while ex.more() {
+        if !crate::as_edge(ex.current()).is_some_and(|e| tool::is_closed_on_face(&e, f)) {
+            return false;
+        }
+        ex.next();
+    }
+    true
 }
 
 fn add_ordinary_edges(
