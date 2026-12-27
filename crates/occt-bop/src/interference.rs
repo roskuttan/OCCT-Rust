@@ -229,7 +229,11 @@ fn face_outward_normal_at(
     let flip = (face.orientation() == Orientation::Reversed) ^ tr.is_negative();
 
     let mut n = match surf.as_ref() {
-        Surface::Plane(pl) => *pl.axis().direction(),
+        Surface::Plane(pl) => {
+            // The normal of a plane is x cross y, which a mirrored frame turns against its axis.
+            let d = *pl.axis().direction();
+            if pl.position().direct() { d } else { d.reversed() }
+        }
         Surface::Sphere(sp) => {
             let v = GpVec::from_points(sp.location(), &pt_local);
             let mut d = Dir::from_xyz(v.xyz()).ok()?;
