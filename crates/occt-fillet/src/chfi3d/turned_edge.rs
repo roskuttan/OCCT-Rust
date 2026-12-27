@@ -82,7 +82,7 @@ impl Profile {
                 }
                 let turn = 2. * half.asin();
                 let v = [e[0] - x, e[1]];
-                let turned = |a: f64| [x + v[0] * a.cos() - v[1] * a.sin(), v[0] * a.sin() + v[1] * a.cos()];
+                let turned = |a: f64| [x + v[0] * occt_libm::cos(a) - v[1] * occt_libm::sin(a), v[0] * occt_libm::sin(a) + v[1] * occt_libm::cos(a)];
                 let (p, q) = (turned(turn), turned(-turn));
                 Ok(if dot(sub(p, e), w) > 0. { p } else { q })
             }
@@ -167,7 +167,7 @@ impl Section {
         }
         if let Some((c, r)) = self.round {
             let [a, b] = self.angles();
-            let (s, k) = (a + t * (b - a)).sin_cos();
+            let (s, k) = occt_libm::sin_cos(a + t * (b - a));
             return ([c[0] + r * s, c[1] + r * k], [r * k * (b - a), -r * s * (b - a)]);
         }
         let w = 2. * self.weight;
@@ -224,7 +224,7 @@ struct Frame {
 
 impl Frame {
     fn point(&self, p: P2, angle: f64) -> Pnt {
-        let (s, c) = angle.sin_cos();
+        let (s, c) = occt_libm::sin_cos(angle);
         self.centre.translated(&self.n.scaled(p[0])).translated(&self.x.scaled(p[1] * c)).translated(&self.y.scaled(p[1] * s))
     }
 
@@ -365,7 +365,7 @@ fn build(input: &Shape, edges: &[&Edge], ask: impl Fn(&Face, &Face) -> Result<As
         span = [start.0, stop.1];
         ends = [Some(start.2.clone()), Some(stop.3.clone())];
         if round == 0 {
-            let (s, c) = (0.5 * (span[0] + span[1])).sin_cos();
+            let (s, c) = occt_libm::sin_cos(0.5 * (span[0] + span[1]));
             middle = frame.x.scaled(c).added(&frame.y.scaled(s));
         }
     }
@@ -455,8 +455,8 @@ fn build(input: &Shape, edges: &[&Edge], ask: impl Fn(&Face, &Face) -> Result<As
             }
             start = false;
             near = best;
-            let along = size * (best - phase).cos();
-            let across = -size * (best - phase).sin();
+            let along = size * occt_libm::cos(best - phase);
+            let across = -size * occt_libm::sin(best - phase);
             if across.abs() < 1e-9 * size {
                 return Err(no("the blend only touches the face at its end"));
             }
@@ -466,7 +466,7 @@ fn build(input: &Shape, edges: &[&Edge], ask: impl Fn(&Face, &Face) -> Result<As
         let (mut points, mut speeds, mut on, mut on_speed) = (vec![], vec![], vec![], vec![]);
         for (t, [angle, turn]) in steps.iter().zip(&cut) {
             let (p, d) = section.at(*t);
-            let (s, c) = angle.sin_cos();
+            let (s, c) = occt_libm::sin_cos(*angle);
             let (radial, around) = (frame.x.scaled(c).added(&frame.y.scaled(s)), frame.y.scaled(c).subtracted(&frame.x.scaled(s)));
             points.push(frame.point(p, *angle));
             speeds.push(n.scaled(d[0]).added(&radial.scaled(d[1])).added(&around.scaled(p[1] * turn)));

@@ -347,12 +347,12 @@ fn best_grid(pieces: &[Face], centre: &Pnt, radius: f64, outline: &[Vec3]) -> Re
     const AXES: usize = 200;
     const TURNS: usize = 24;
     let clear = |v: &Vec3| outline.iter().map(|o| o.dot(v)).fold(f64::NEG_INFINITY, f64::max).clamp(-1., 1.).acos();
-    let seam = |z: &Vec3, x: &Vec3| -> Vec<Vec3> { (0..=24).map(|i| (-FRAC_PI_2 + PI * i as f64 / 24.).sin_cos()).map(|(s, c)| z.scaled(s).added(&x.scaled(c))).collect() };
+    let seam = |z: &Vec3, x: &Vec3| -> Vec<Vec3> { (0..=24).map(|i| occt_libm::sin_cos(-FRAC_PI_2 + PI * i as f64 / 24.)).map(|(s, c)| z.scaled(s).added(&x.scaled(c))).collect() };
     let mut found: Vec<(f64, Vec3, Vec3)> = vec![];
     for i in 0..AXES {
         // Evenly over half the sphere.
         let (h, a) = ((i as f64 + 0.5) / AXES as f64, i as f64 * PI * (3. - 5f64.sqrt()));
-        let z = Vec3::new((1. - h * h).sqrt() * a.cos(), (1. - h * h).sqrt() * a.sin(), h);
+        let z = Vec3::new((1. - h * h).sqrt() * occt_libm::cos(a), (1. - h * h).sqrt() * occt_libm::sin(a), h);
         let far = clear(&z).min(clear(&z.reversed()));
         if far < 0.05 {
             continue;
@@ -361,7 +361,7 @@ fn best_grid(pieces: &[Face], centre: &Pnt, radius: f64, outline: &[Vec3]) -> Re
         let x0 = z.crossed(&aside).normalized()?;
         let y0 = z.crossed(&x0);
         for k in 0..TURNS {
-            let (s, c) = (TAU * k as f64 / TURNS as f64).sin_cos();
+            let (s, c) = occt_libm::sin_cos(TAU * k as f64 / TURNS as f64);
             let x = x0.scaled(c).added(&y0.scaled(s));
             found.push((seam(&z, &x).iter().map(clear).fold(far, f64::min), z, x));
         }
@@ -448,7 +448,7 @@ pub(crate) fn on_grid(edge: &Edge, frame: &Ax3) -> Result<Arc<Curve2d>> {
                     let q = g * g * (1. + 2. * f) * p0[k] + f * f * (3. - 2. * f) * p1[k] + h * f * g * (g * d0[k] - f * d1[k]);
                     (q - p[k]).abs()
                 };
-                Ok(worst.max(off(0) * p[1].cos()).max(off(1)))
+                Ok(worst.max(off(0) * occt_libm::cos(p[1])).max(off(1)))
             })?;
             // Beside a pole the angle turns within a stretch too short for the samples to notice.
             if stray > FIT || (e[1].0[0] - e[0].0[0]).abs() > 0.35 {
