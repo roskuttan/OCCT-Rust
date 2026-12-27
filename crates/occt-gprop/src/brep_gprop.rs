@@ -155,6 +155,32 @@ fn faces_of(s: &Shape, avoid: Option<ShapeEnum>) -> Vec<Face> {
     v
 }
 
+/// With fewer faces than this, other threads start only once the work has lasted a while: most of it is done sooner than
+/// they get going.
+const WORTH_THREADS: usize = 12;
+
+/// The part of every face, seen from `ref_pnt`, without an error estimate. The faces do not depend on each other, so
+/// they run side by side; the parts come back in the order of the faces.
+fn volume_parts(faces: &[&Face], ref_pnt: Pnt) -> Vec<Result<GProps>> {
+    let init = || (Vinert::new(ref_pnt), GFace::new(false), Domain::default());
+    let mut items = faces.to_vec();
+    occt_parallel::map_mut(true, faces.len() >= WORTH_THREADS, &mut items, &mut init(), init, |(g, bf, bd), _, f| {
+        bf.load_face(f)?;
+        if f.nb_children() == 0 {
+            g.perform_natural(bf, None)?;
+        } else {
+            bd.init_face(f);
+            g.perform_domain(bf, bd, None)?;
+        }
+        Ok(g.props)
+    })
+}
+
+/// Whether the face takes part in a volume: it has a surface and a side.
+fn has_side(f: &Face) -> bool {
+    has_surface(f) && matches!(f.orientation(), Orientation::Forward | Orientation::Reversed)
+}
+
 /// volumePropertiesFaces
 fn volume_properties_faces(
     faces: &[Face],
@@ -164,11 +190,28 @@ fn volume_properties_faces(
     skip_shared: bool,
 ) -> Result<f64> {
     let mut error_max = 0.0f64;
+    let mut fwd = MapOfShape::default();
+    let mut rvs = MapOfShape::default();
+    if eps >= 1.0 {
+        let mut todo = Vec::with_capacity(faces.len());
+        for f in faces {
+            let seen = match f.orientation() {
+                Orientation::Forward => skip_shared && !fwd.add(f),
+                Orientation::Reversed => skip_shared && !rvs.add(f),
+                _ => true,
+            };
+            if !seen && has_side(f) {
+                todo.push(f);
+            }
+        }
+        for part in volume_parts(&todo, ref_pnt) {
+            props.add(&part?, 1.0)?;
+        }
+        return Ok(error_max);
+    }
     let mut g = Vinert::new(ref_pnt);
     let mut bf = GFace::new(false);
     let mut bd = Domain::default();
-    let mut fwd = MapOfShape::default();
-    let mut rvs = MapOfShape::default();
     for f in faces {
         let ori = f.orientation();
         let is_fwd = ori == Orientation::Forward;
@@ -185,16 +228,10 @@ fn volume_properties_faces(
             if !natural {
                 bd.init_face(f);
             }
-            if eps < 1.0 {
-                g.perform_eps(&mut bf, &mut bd, None, eps)?;
-                let e = g.epsilon();
-                if error_max < e {
-                    error_max = e;
-                }
-            } else if natural {
-                g.perform_natural(&bf, None)?;
-            } else {
-                g.perform_domain(&mut bf, &mut bd, None)?;
+            g.perform_eps(&mut bf, &mut bd, None, eps)?;
+            let e = g.epsilon();
+            if error_max < e {
+                error_max = e;
             }
             props.add(&g.props, 1.0)?;
         }
@@ -336,6 +373,14 @@ pub fn volume_properties(s: &Shape, only_closed: bool, skip_shared: bool) -> Res
         volume_properties_impl(s, &mut props, 1.0, skip_shared)?;
     }
     Ok(props)
+}
+
+/// What each face adds to the volume of its solid, seen from `at`. The faces of a closed solid add up to its volume,
+/// whatever the point is, as long as it is the same for all of them.
+pub fn face_volumes(faces: &[Face], at: Pnt) -> Result<Vec<f64>> {
+    let todo: Vec<&Face> = faces.iter().filter(|f| has_side(f)).collect();
+    let mut parts = volume_parts(&todo, at).into_iter();
+    faces.iter().map(|f| if has_side(f) { parts.next().map_or(Ok(0.0), |p| Ok(p?.mass())) } else { Ok(0.0) }).collect()
 }
 
 /// BRepGProp::VolumeProperties(S, Props, Eps, OnlyClosed, SkipShared): returns the largest error estimate.
