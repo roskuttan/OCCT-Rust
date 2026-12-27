@@ -35,6 +35,7 @@ use occt_topo::{
 };
 
 use crate::chfi3d::blend_section::{SectionBlend, CornerStyle, VariableSection};
+use crate::chfi3d::plane_normal;
 use crate::error::{Error, Result};
 
 const TOL: f64 = 1e-7;
@@ -274,7 +275,7 @@ fn face_outward_normal(f: &Face) -> Option<(Pnt, Dir)> {
     let loc = f.as_shape().location().transformation();
     if let Surface::Plane(pln) = hs.as_ref() {
         let mut p = *pln.location();
-        let mut n = *pln.axis().direction();
+        let mut n = plane_normal(pln.position());
         p.transform(loc);
         n.transform(loc);
         if f.as_shape().orientation() == Orientation::Reversed {
@@ -2945,6 +2946,11 @@ fn detect_cylinder(s: &Shape) -> Option<CylGeom> {
             Surface::Cylinder(c) => {
                 let mut ax = *c.position();
                 ax.transform(loc);
+                // The wall of an extruded disc or of a mirrored cylinder can have a left-handed frame. The rims are
+                // built on circles about this axis, and those are right-handed.
+                if !ax.direct() {
+                    ax.y_reverse();
+                }
                 cyl = Some((ax, c.radius()));
             }
             Surface::Plane(p) => {
@@ -4629,7 +4635,7 @@ fn try_build_odd_first_mixed_fillet(
             let flip = (f.orientation() == Orientation::Reversed) ^ tr.is_negative();
             let mut n = match surf.as_ref() {
                 Surface::Plane(pln) => {
-                    let mut d = *pln.axis().direction();
+                    let mut d = plane_normal(pln.position());
                     d.transform(tr);
                     Vec3::from_dir(&d)
                 }

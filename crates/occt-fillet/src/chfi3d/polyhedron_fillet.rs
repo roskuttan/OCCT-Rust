@@ -41,6 +41,7 @@ use crate::chfi3d::solid_builder::{
     attach_exact_pcurve, attach_line_pcurve, faces_to_solid, make_planar_face_from_edges, rev_edge,
     FilletEdgeSpec, FilletHistory, MeshBRep,
 };
+use crate::chfi3d::plane_normal;
 use crate::error::{Error, Result};
 
 const TOL: f64 = 1e-7;
@@ -235,7 +236,7 @@ fn extract_face_plane(face: &Face, s_vol: f64) -> Option<(Pnt, Vec3)> {
     match hs.as_ref() {
         Surface::Plane(pln) => {
             let mut p = *pln.location();
-            let mut n_dir = *pln.axis().direction();
+            let mut n_dir = plane_normal(pln.position());
             p.transform(trsf);
             n_dir.transform(trsf);
             Some((p, Vec3::from_dir(&n_dir).scaled(sign)))

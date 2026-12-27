@@ -72,6 +72,7 @@ use crate::chfi3d::solid_builder::{
 // `SectionShape` is the public non-circular section of `MakeFillet::add_section`; `BlendSection`
 // (from rolling_ball) is the straight-or-arc section of the variable-radius tools.
 use crate::chfi3d::blend_section::{BlendSection as SectionShape, SectionNet, CornerStyle, VariableSection};
+use crate::chfi3d::plane_normal;
 use crate::error::{Error, Result};
 
 const TOL: f64 = precision::confusion();
@@ -3628,7 +3629,7 @@ fn prepare_specs(
                     }
 
                     let pln = bas_p.plane()?;
-                    let mut n_p = Vec3::from_dir(pln.axis().direction()).scaled(
+                    let mut n_p = Vec3::from_dir(&plane_normal(pln.position())).scaled(
                         s_vol * if fp_ori == Orientation::Reversed { -1.0 } else { 1.0 },
                     );
                     n_p = n_p.subtracted(&ue_v.scaled(n_p.dot(&ue_v))).normalized()?;

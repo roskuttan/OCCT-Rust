@@ -229,7 +229,7 @@ fn sides(input: &Shape, ring: &Ring) -> Option<([Side; 2], bool)> {
     let mut clf = SolidClassifier::new(input).ok()?;
     let eps = (0.02 * ring.circle_radius.min(ring.radius)).clamp(1e-4, 0.05);
     [0.7_f64, 1.9, 3.3, 5.1].iter().find_map(|t| {
-        let r = ring.start.scaled(occt_libm::cos(t)).added(&y.scaled(occt_libm::sin(t)));
+        let r = ring.start.scaled(occt_libm::cos(*t)).added(&y.scaled(occt_libm::sin(*t)));
         let to_3d = |v: Rz| r.scaled(v.0).added(&z.scaled(v.1));
         let at = ring.center.translated(&r.scaled(ring.circle_radius));
         let (convex, a, b) = classify_4_sectors(&mut clf, &[at], to_3d(n1), to_3d(n2), eps)?;

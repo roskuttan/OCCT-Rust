@@ -46,6 +46,7 @@ use occt_topo::{
 
 use crate::chfi3d::closed_skin::{skin, Run, Section, Skin};
 use crate::chfi3d::solid_builder::{eval_radius_law, RadiusLaw};
+use crate::chfi3d::plane_normal;
 use crate::error::{Error, Result};
 
 const TOL: f64 = precision::confusion();
@@ -3824,7 +3825,7 @@ pub(crate) fn apply_var_rad_planar_direct(
     let face_plane_normal = |f: &Face| -> Option<Vec3> {
         let (Some(s), _) = brep_tool::surface(f) else { return None };
         let Surface::Plane(pln) = s.as_ref() else { return None };
-        let mut n = Vec3::from_dir(pln.axis().direction());
+        let mut n = Vec3::from_dir(&plane_normal(pln.position()));
         if f.as_shape().orientation() == Orientation::Reversed {
             n = n.reversed();
         }
@@ -5082,7 +5083,7 @@ fn apply_closed_extruded_wall_on_surface_direct(
         let mut seg_secs: Vec<CrossSection> = Vec::new();
         match s2_arc.as_ref() {
             Surface::Plane(pln) => {
-                let n_raw = Vec3::from_dir(pln.axis().direction()).scaled(seg.s2_out);
+                let n_raw = Vec3::from_dir(&plane_normal(pln.position())).scaled(seg.s2_out);
                 let n2_2d_raw = (n_raw.dot(&x_ax), n_raw.dot(&y_ax));
                 let nl = n2_2d_raw.0.hypot(n2_2d_raw.1);
                 if nl < 1e-6 {
@@ -5748,7 +5749,7 @@ pub(crate) fn apply_concave_crease_into_rounds_direct(
     let plane_out_normal = |f: &Face| -> Option<Vec3> {
         let (Some(s), _) = brep_tool::surface(f) else { return None };
         let Surface::Plane(pln) = s.as_ref() else { return None };
-        let n = Vec3::from_dir(pln.axis().direction());
+        let n = Vec3::from_dir(&plane_normal(pln.position()));
         Some(if f.as_shape().orientation() == Orientation::Reversed {
             n.reversed()
         } else {

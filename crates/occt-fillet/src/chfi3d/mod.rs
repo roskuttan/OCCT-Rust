@@ -37,6 +37,18 @@ pub(crate) mod spline_blends;
 pub(crate) mod turned_edge;
 pub(crate) mod turned_end;
 
+use occt_gp::{Ax3, Dir};
+
+/// The normal `dS/du x dS/dv` of a plane in the frame `pos`. That of a mirrored face is left-handed, and its
+/// normal runs against the axis.
+pub(crate) fn plane_normal(pos: &Ax3) -> Dir {
+    if pos.direct() {
+        *pos.direction()
+    } else {
+        pos.direction().reversed()
+    }
+}
+
 pub use blend_section::{BlendSection, SectionBlend, CornerStyle, VariableSection};
 pub use builder::{search_sing, ChFi3dBuilder, FilletShape};
 pub use ch_builder::ChFi3dChBuilder;

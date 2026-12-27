@@ -53,7 +53,7 @@ fn face_outward_normal_at_edge(face: &Face, edge: &Edge, t: f64) -> Option<Vec3>
     let flip = (face.orientation() == Orientation::Reversed) ^ tr.is_negative();
     let mut n = match surf.as_ref() {
         Surface::Plane(pln) => {
-            let mut d = *pln.axis().direction();
+            let mut d = crate::chfi3d::plane_normal(pln.position());
             d.transform(tr);
             Vec3::from_dir(&d)
         }
