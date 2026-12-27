@@ -3368,6 +3368,35 @@ fn build_cylinder_rim(
     Ok((solid.as_shape().clone(), hist))
 }
 
+/// Whether the cylindrical wall `cf` ends in `foot` and in one more circle with a plain disc on it.
+///
+/// The builders below make the wall anew from these two circles and a seam, and the disc from its
+/// circle alone. Anything else on them would get lost, such as a bore through the boss, a cross
+/// hole in its wall or a rim that is already rounded: those are left to the general builders.
+fn is_plain_boss(ef: &IndexedDataMapOfShapeListOfShape, cf: &Face, foot: &Edge) -> bool {
+    let mut on_wall = IndexedMapOfShape::new();
+    top_exp::map_shapes(cf.as_shape(), ShapeEnum::Edge, &mut on_wall);
+    let is_disc = |s: &Shape| {
+        let mut on_disc = IndexedMapOfShape::new();
+        top_exp::map_shapes(s, ShapeEnum::Edge, &mut on_disc);
+        let surface = to_face(s).ok().and_then(|f| brep_tool::surface(&f).0);
+        on_disc.extent() == 1 && surface.is_some_and(|hs| matches!(hs.as_ref(), Surface::Plane(_)))
+    };
+    on_wall.extent() == 3
+        && (1..=3).map(|i| on_wall.find_key(i)).filter(|e| !e.is_same(foot.as_shape())).all(|e| {
+            let i = ef.find_index(e);
+            i != 0 && ef.find_from_index(i).iter().all(|f| f.is_same(cf.as_shape()) || is_disc(f))
+        })
+}
+
+/// The wires of a face as they are stored in it, without the orientation of the face itself.
+fn stored_wires(f: &Face) -> IndexedMapOfShape {
+    let mut wires = IndexedMapOfShape::new();
+    let stored = f.as_shape().oriented(Orientation::Forward);
+    top_exp::map_shapes(&stored, ShapeEnum::Wire, &mut wires);
+    wires
+}
+
 /// Build an exact concave quarter-torus fillet on a circular edge between a planar face
 /// and a perpendicular cylindrical boss (e.g., box + cylinder fused corner).
 fn try_build_concave_plane_cyl_fillet(
@@ -3386,7 +3415,6 @@ fn try_build_concave_plane_cyl_fillet(
     let center = *gp_circ.location();
     let zdir = *gp_circ.axis().direction();
     let xdir = *gp_circ.x_axis().direction();
-    let ydir = *gp_circ.y_axis().direction();
 
     // Find adjacent faces (expect 1 plane + 1 cylinder).
     let mut ef = IndexedDataMapOfShapeListOfShape::new();
@@ -3414,6 +3442,10 @@ fn try_build_concave_plane_cyl_fillet(
         return Ok(None);
     };
 
+    if !is_plain_boss(&ef, &cf, &spec.edge) {
+        return Ok(None);
+    }
+
     // Determine boss direction along zdir from the cylinder face vertices.
     let mut z_max = 0.0_f64;
     let mut z_min = 0.0_f64;
@@ -3425,6 +3457,7 @@ fn try_build_concave_plane_cyl_fillet(
     let boss_up = if z_max.abs() >= z_min.abs() { 1.0 } else { -1.0 };
     let boss_h = z_max.abs().max(z_min.abs());
     let bdir = if boss_up > 0.0 { zdir } else { zdir.reversed() };
+    let ydir = Dir::from_vec(Vec3::from_dir(&bdir).crossed(&Vec3::from_dir(&xdir)))?;
 
     // Fast path applies ONLY to a concave cylindrical boss protruding from the outward side of `pf`
     // (NOT to a convex hole rim or a blind-hole bottom).
@@ -3553,8 +3586,7 @@ fn try_build_concave_plane_cyl_fillet(
     };
     let pf_ori = pf.as_shape().orientation();
     let mut pf_wires = Vec::new();
-    let mut wmap = IndexedMapOfShape::new();
-    top_exp::map_shapes(pf.as_shape(), ShapeEnum::Wire, &mut wmap);
+    let wmap = stored_wires(&pf);
     let mut replaced_hole = false;
     for i in 1..=wmap.extent() {
         let w = occt_topo::topods::wire(wmap.find_key(i))?;
@@ -3565,8 +3597,9 @@ fn try_build_concave_plane_cyl_fillet(
             ew.as_shape().is_same(spec.edge.as_shape())
         };
         if is_hole {
+            // Seen from outside the hole runs clockwise around `bdir`.
             let mut mw_h = MakeWire::new();
-            mw_h.add_edge(&rev_edge(&e_c1))?;
+            mw_h.add_edge(&if pf_ori == Orientation::Reversed { e_c1.clone() } else { rev_edge(&e_c1) })?;
             pf_wires.push(mw_h.wire()?.clone());
             replaced_hole = true;
         } else {
@@ -3727,6 +3760,9 @@ fn try_build_concave_sphere_cyl_fillet(
     let (Some(sf), Some(cf)) = (sph_face, cyl_face) else {
         return Ok(None);
     };
+    if !is_plain_boss(&ef, &cf, &spec.edge) {
+        return Ok(None);
+    }
 
     // Extract world-space sphere and cylinder geometry and verify coaxiality.
     let (Some(sf_hs), sf_loc) = brep_tool::surface(&sf) else {
@@ -4375,8 +4411,7 @@ fn try_build_sphere_plane_fillet(
     // 3. Rebuild planar face `pf_new` replacing the wire formed by `specs` with `e_c_pln`.
     let spec_keys: HashSet<ShapeKey> = specs.iter().map(|s| FilletHistory::key(s.edge.as_shape())).collect();
     let mut pf_wires = Vec::new();
-    let mut wmap = IndexedMapOfShape::new();
-    top_exp::map_shapes(pf.as_shape(), ShapeEnum::Wire, &mut wmap);
+    let wmap = stored_wires(&pf);
     let mut replaced_wire = false;
     let pln_new_n = Dir::from_vec(n_p_vec)?;
     let pln_world = pln_from(center, pln_new_n);

@@ -1,0 +1,304 @@
+// Copyright (c) 1999-2026 Open CASCADE SAS
+//
+// This file is part of occt-rs, a port of Open CASCADE Technology (OCCT) 8.0.2.
+//
+// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+//! Fillets and chamfers on bosses and balls that are not plain: with a bore or a cross hole, with
+//! a rim that is already rounded, on the lower side of a plate, or with a ball whose seam starts
+//! below its equator. The volume that each of them adds or takes away is known.
+
+use std::f64::consts::PI;
+
+use occt_bop::{Common, Cut, Fuse};
+use occt_brepadaptor::BRepAdaptorCurve;
+use occt_check::Analyzer;
+use occt_fillet::{MakeChamfer, MakeFillet};
+use occt_geom::CurveType;
+use occt_gp::{Ax2, Dir, Pnt};
+use occt_gprop::brep_gprop;
+use occt_prim::api::{MakeBox, MakeOneAxis};
+use occt_topo::topods::edge as to_edge;
+use occt_topo::{Edge, Explorer, Shape, ShapeEnum};
+
+/// The plate goes from 0 to `PLATE`. Bosses stand on it or, with `down`, hang below it.
+const PLATE: f64 = 12.0;
+
+fn cylinder_along(p: Pnt, d: Dir, r: f64, h: f64) -> Shape {
+    let x = if d.x().abs() > 0.5 { Dir::new(0.0, 1.0, 0.0) } else { Dir::new(1.0, 0.0, 0.0) };
+    let ax = Ax2::new(p, d, x.unwrap()).unwrap();
+    MakeOneAxis::cylinder_axes(ax, r, h).solid().unwrap().as_shape().clone()
+}
+
+/// A cylinder of radius `r` from height `a` to height `b`, mirrored at the plate with `down`.
+fn cylinder(x: f64, a: f64, b: f64, r: f64, down: bool) -> Shape {
+    let z = if down { PLATE - b } else { a };
+    cylinder_along(Pnt::new(x, 0.0, z), Dir::new(0.0, 0.0, 1.0).unwrap(), r, b - a)
+}
+
+fn ball(z: f64, r: f64) -> Shape {
+    let ax = Ax2::new(Pnt::new(0.0, 0.0, z), Dir::new(0.0, 0.0, 1.0).unwrap(), Dir::new(1.0, 0.0, 0.0).unwrap()).unwrap();
+    MakeOneAxis::sphere_axes(ax, r).solid().unwrap().as_shape().clone()
+}
+
+fn block(a: [f64; 3], b: [f64; 3]) -> Shape {
+    let p = |c: [f64; 3]| Pnt::new(c[0], c[1], c[2]);
+    MakeBox::from_corners(&p(a), &p(b)).solid().unwrap().as_shape().clone()
+}
+
+/// The one solid in a result.
+fn solid(s: &Shape) -> Shape {
+    let mut ex = Explorer::find(s, ShapeEnum::Solid);
+    let one = ex.current().clone();
+    ex.next();
+    assert!(!ex.more());
+    one
+}
+
+fn cut(a: &Shape, b: Shape) -> Shape {
+    let o = Cut::new(a.clone(), b);
+    assert!(o.is_done() && !o.has_errors());
+    solid(o.shape())
+}
+
+fn fuse(a: Shape, b: Shape) -> Shape {
+    let o = Fuse::new(a, b);
+    assert!(o.is_done() && !o.has_errors());
+    solid(o.shape())
+}
+
+fn volume(s: &Shape) -> f64 {
+    brep_gprop::volume_properties_eps(s, 1e-10, false, false).unwrap().0.mass()
+}
+
+/// The circle of radius `r` at height `z` about the z axis.
+fn circle(s: &Shape, r: f64, z: f64) -> Edge {
+    let mut ex = Explorer::find(s, ShapeEnum::Edge);
+    while ex.more() {
+        let e = to_edge(ex.current()).unwrap();
+        if let Ok(c) = BRepAdaptorCurve::new(&e) {
+            if c.get_type() == CurveType::Circle {
+                let c = c.circle().unwrap();
+                let level = c.axis().direction().z().abs() > 0.999;
+                if level && (c.radius() - r).abs() < 1e-6 && c.location().distance(&Pnt::new(0.0, 0.0, z)) < 1e-6 {
+                    return e;
+                }
+            }
+        }
+        ex.next();
+    }
+    panic!("there is no circle of radius {r} at {z}");
+}
+
+fn rounded(s: &Shape, r: f64, e: &Edge) -> Result<Shape, String> {
+    let mut f = MakeFillet::new(s.clone());
+    f.add_radius(r, e);
+    f.build();
+    f.shape().cloned().map_err(|e| e.to_string())
+}
+
+fn bevelled(s: &Shape, d: f64, e: &Edge) -> Result<Shape, String> {
+    let mut f = MakeChamfer::new(s.clone());
+    f.add_sym(d, e);
+    f.build();
+    f.shape().cloned().map_err(|e| e.to_string())
+}
+
+/// Collects what is wrong, so that a failure shows all cases.
+#[derive(Default)]
+struct Wrong(Vec<String>);
+
+impl Wrong {
+    fn check(&mut self, what: String, before: &Shape, after: Result<Shape, String>, more: f64) {
+        let after = match after {
+            Ok(s) => s,
+            Err(e) => return self.0.push(format!("{what}: {e}")),
+        };
+        let got = volume(&after) - volume(before);
+        // The control of the geometry is not ported for free-form curves on a face.
+        let check = Analyzer::new(&after, true).or_else(|_| Analyzer::new(&after, false)).unwrap();
+        let sound = check.is_valid(&after).unwrap();
+        if !sound || (got - more).abs() > 1e-6 * more.abs() || !oriented(&after) {
+            self.0.push(format!("{what}: {got} more instead of {more}, valid {sound}, oriented {}", oriented(&after)));
+        }
+    }
+    fn none(self) {
+        assert!(self.0.is_empty(), "{} wrong:\n{}", self.0.len(), self.0.join("\n"));
+    }
+}
+
+/// Whether every edge is walked once in each direction.
+fn oriented(s: &Shape) -> bool {
+    let mut seen: Vec<(Shape, i32)> = vec![];
+    let mut faces = Explorer::find(s, ShapeEnum::Face);
+    while faces.more() {
+        let mut edges = Explorer::find(faces.current(), ShapeEnum::Edge);
+        while edges.more() {
+            let e = edges.current();
+            let way = if e.orientation() == occt_topo::Orientation::Reversed { -1 } else { 1 };
+            match seen.iter_mut().find(|(o, _)| o.is_same(e)) {
+                Some((_, n)) => *n += way,
+                None => seen.push((e.clone(), way)),
+            }
+            edges.next();
+        }
+        faces.next();
+    }
+    seen.iter().all(|(e, n)| *n == 0 || occt_topo::brep::tool::degenerated(&to_edge(e).unwrap()))
+}
+
+/// The volume between two radii that depend on the height, from 0 to `h`. Both may meet the lower
+/// end with a level tangent.
+fn between(h: f64, outer: impl Fn(f64) -> f64, inner: impl Fn(f64) -> f64) -> f64 {
+    let n = 20000;
+    let step = PI / 2.0 / n as f64;
+    let f = |i: usize| {
+        let t = (i as f64 + 0.5) * step;
+        let z = h * (1.0 - t.cos());
+        (outer(z).powi(2) - inner(z).powi(2)) * h * t.sin()
+    };
+    PI * step * (0..n).map(f).sum::<f64>()
+}
+
+const BOSS: f64 = 30.0;
+const TOP: f64 = 40.0;
+
+/// A disc with a boss of many kinds.
+fn bosses(down: bool) -> Vec<(&'static str, Shape)> {
+    let level = |z: f64| if down { PLATE - z } else { z };
+    let s = fuse(cylinder(0.0, 0.0, PLATE, 60.0, down), cylinder(0.0, 0.0, TOP, BOSS, down));
+    let mut pierced = s.clone();
+    for x in [-47.5, 47.5] {
+        pierced = cut(&pierced, cylinder(x, -1.0, 20.0, 4.5, down));
+    }
+    let square = if down { block([-5.0, -5.0, -40.0], [5.0, 5.0, 13.0]) } else { block([-5.0, -5.0, -1.0], [5.0, 5.0, 50.0]) };
+    let across = cylinder_along(Pnt::new(0.0, -50.0, level(28.0)), Dir::new(0.0, 1.0, 0.0).unwrap(), 5.0, 100.0);
+    let rim = circle(&s, BOSS, level(TOP));
+    vec![
+        ("plain", s.clone()),
+        ("holes in the disc", pierced),
+        ("bore", cut(&s, cylinder(0.0, -1.0, 50.0, 20.0, down))),
+        ("bore beside the axis", cut(&s, cylinder(5.0, -1.0, 50.0, 20.0, down))),
+        ("blind hole in the boss", cut(&s, cylinder(0.0, 25.0, 50.0, 10.0, down))),
+        ("blind hole in the disc", cut(&s, cylinder(0.0, -1.0, 19.0, 10.0, down))),
+        ("square hole", cut(&s, square)),
+        ("cross hole", cut(&s, across)),
+        ("rounded rim", rounded(&s, 2.0, &rim).unwrap()),
+        ("bevelled rim", bevelled(&s, 1.0, &rim).unwrap()),
+    ]
+}
+
+#[test]
+fn the_foot_of_a_boss() {
+    let c = (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
+    let mut wrong = Wrong::default();
+    for down in [false, true] {
+        for (name, s) in bosses(down) {
+            for r in [1.0, 4.0, 8.0] {
+                let more = 2.0 * PI * (BOSS + c * r) * r * r * (1.0 - PI / 4.0);
+                let foot = circle(&s, BOSS, if down { 0.0 } else { PLATE });
+                wrong.check(format!("{name}, radius {r}, below {down}"), &s, rounded(&s, r, &foot), more);
+            }
+        }
+    }
+    wrong.none();
+}
+
+#[test]
+fn the_foot_of_a_ball_on_a_plate() {
+    let mut wrong = Wrong::default();
+    let ball_r = 20.0;
+    for down in [false, true] {
+        for pierced in [false, true] {
+            // How far the middle of the ball lies above the plate.
+            for up in [-8.0, 0.0, 5.0] {
+                let mut s = fuse(
+                    block([-50.0, -50.0, 0.0], [50.0, 50.0, PLATE]),
+                    ball(if down { -up } else { PLATE + up }, ball_r),
+                );
+                if pierced {
+                    s = cut(&s, cylinder(42.0, -1.0, 20.0, 3.0, down));
+                }
+                let foot = circle(&s, (ball_r * ball_r - up * up).sqrt(), if down { 0.0 } else { PLATE });
+                for r in [1.0, 4.0] {
+                    let ring = ((ball_r + r) * (ball_r + r) - (r - up) * (r - up)).sqrt();
+                    let h = up + ball_r * (r - up) / (ball_r + r);
+                    let more = between(
+                        h,
+                        |z| ring - (r * r - (z - r) * (z - r)).max(0.0).sqrt(),
+                        |z| (ball_r * ball_r - (z - up) * (z - up)).sqrt(),
+                    );
+                    let what = format!("ball {up} above, holes {pierced}, radius {r}, below {down}");
+                    wrong.check(what, &s, rounded(&s, r, &foot), more);
+                }
+            }
+        }
+    }
+    wrong.none();
+}
+
+#[test]
+fn the_rim_of_a_half_ball() {
+    let mut wrong = Wrong::default();
+    let ball_r = 20.0;
+    for down in [false, true] {
+        let half = if down { block([-30.0, -30.0, -30.0], [30.0, 30.0, 0.0]) } else { block([-30.0, -30.0, 0.0], [30.0, 30.0, 30.0]) };
+        let o = Common::new(ball(0.0, ball_r), half);
+        let s = solid(o.shape());
+        let up = Dir::new(0.0, 0.0, 1.0).unwrap();
+        let hole = |r: f64, h: f64| cylinder_along(Pnt::new(0.0, 0.0, -h), up, r, 2.0 * h);
+        let side = cylinder_along(Pnt::new(12.0, 0.0, -5.0), up, 2.0, 10.0);
+        let kinds = [("plain", s.clone()), ("blind hole", cut(&s, hole(4.0, 9.0))), ("bore", cut(&s, hole(4.0, 30.0))), ("hole beside", cut(&s, side))];
+        for (name, s) in kinds {
+            for r in [1.0, 3.0] {
+                let ring = ((ball_r - r) * (ball_r - r) - r * r).sqrt();
+                let h = ball_r * r / (ball_r - r);
+                let less = between(
+                    h,
+                    |z| (ball_r * ball_r - z * z).sqrt(),
+                    |z| ring + (r * r - (z - r) * (z - r)).max(0.0).sqrt(),
+                );
+                wrong.check(format!("{name}, radius {r}, below {down}"), &s, rounded(&s, r, &circle(&s, ball_r, 0.0)), -less);
+            }
+        }
+    }
+    wrong.none();
+}
+
+#[test]
+fn a_post_on_a_ball() {
+    let mut wrong = Wrong::default();
+    let (ball_r, post) = (20.0, 5.0);
+    for down in [false, true] {
+        let sign = if down { -1.0 } else { 1.0 };
+        let along = |a: f64, b: f64, r: f64| {
+            cylinder_along(Pnt::new(0.0, 0.0, if down { -b } else { a }), Dir::new(0.0, 0.0, 1.0).unwrap(), r, b - a)
+        };
+        let s = fuse(ball(0.0, ball_r), along(0.0, 40.0, post));
+        let across = cylinder_along(Pnt::new(0.0, -10.0, 32.0 * sign), Dir::new(0.0, 1.0, 0.0).unwrap(), 1.5, 20.0);
+        let kinds = [
+            ("plain", s.clone()),
+            ("hole in the post", cut(&s, along(28.0, 50.0, 2.0))),
+            ("bore", cut(&s, along(-30.0, 50.0, 2.0))),
+            ("cross hole", cut(&s, across)),
+        ];
+        for (name, s) in &kinds {
+            for r in [1.0, 3.0] {
+                let top = ((ball_r + r) * (ball_r + r) - (post + r) * (post + r)).sqrt();
+                let low = top * ball_r / (ball_r + r);
+                let root = (ball_r * ball_r - post * post).sqrt();
+                let ring = |z: f64| post + r - (r * r - (top - z) * (top - z)).max(0.0).sqrt();
+                let inside = |z: f64| if z < root { (ball_r * ball_r - z * z).sqrt() } else { post };
+                // The two parts have smooth borders each.
+                let more = between(root - low, |z| ring(low + z), |z| inside(low + z))
+                    + between(top - root, |z| ring(root + z), |_| post);
+                let foot = circle(s, post, root * sign);
+                wrong.check(format!("{name}, foot, radius {r}, below {down}"), s, rounded(s, r, &foot), more);
+            }
+            let less = 2.0 * PI * (post - 1.0 / 3.0) * 0.5;
+            let rim = circle(s, post, 40.0 * sign);
+            wrong.check(format!("{name}, bevelled rim, below {down}"), s, bevelled(s, 1.0, &rim), -less);
+        }
+    }
+    wrong.none();
+}
