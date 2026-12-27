@@ -402,7 +402,7 @@ fn volume_between(before: &Shape, after: &Shape) -> Result<f64> {
 }
 
 /// Unwrap a single-solid Compound returned by `occt_bop` into its Solid.
-fn unwrap_single_solid(s: Shape) -> Result<Shape> {
+pub(crate) fn unwrap_single_solid(s: Shape) -> Result<Shape> {
     if s.is_null() {
         return Err(Error::NotDone("boolean operation returned null shape"));
     }
@@ -440,7 +440,7 @@ fn classify_pnt(clf: &mut SolidClassifier, p: &Pnt) -> State {
 /// Determines with certainty:
 /// - `is_convex`: `true` if 1 sector is `In` & 3 are `Out`; `false` if 3 are `In` & 1 is `Out`.
 /// - `(n_a, n_b)`: exact outward unit normals (with signs fixed from the probe).
-fn classify_4_sectors(
+pub(crate) fn classify_4_sectors(
     clf: &mut SolidClassifier,
     anchors: &[Pnt],
     u_a: Vec3,
@@ -504,32 +504,32 @@ fn classify_4_sectors(
 
 /// Map a 2D `(u, v)` coordinate back to 3D on `(origin, x_dir, y_dir)`.
 #[inline]
-fn from_2d(origin: &Pnt, x_dir: &Vec3, y_dir: &Vec3, uv: (f64, f64)) -> Pnt {
+pub(crate) fn from_2d(origin: &Pnt, x_dir: &Vec3, y_dir: &Vec3, uv: (f64, f64)) -> Pnt {
     origin.translated(&x_dir.scaled(uv.0).added(&y_dir.scaled(uv.1)))
 }
 
 #[inline]
-fn add2(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+pub(crate) fn add2(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     (a.0 + b.0, a.1 + b.1)
 }
 
 #[inline]
-fn sub2(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+pub(crate) fn sub2(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     (a.0 - b.0, a.1 - b.1)
 }
 
 #[inline]
-fn scale2(a: (f64, f64), s: f64) -> (f64, f64) {
+pub(crate) fn scale2(a: (f64, f64), s: f64) -> (f64, f64) {
     (a.0 * s, a.1 * s)
 }
 
 #[inline]
-fn dot2(a: (f64, f64), b: (f64, f64)) -> f64 {
+pub(crate) fn dot2(a: (f64, f64), b: (f64, f64)) -> f64 {
     a.0 * b.0 + a.1 * b.1
 }
 
 #[inline]
-fn normalize2(a: (f64, f64)) -> Result<(f64, f64)> {
+pub(crate) fn normalize2(a: (f64, f64)) -> Result<(f64, f64)> {
     let m = a.0.hypot(a.1);
     if m < 1e-12 {
         return Err(Error::Construction("zero 2D vector"));
@@ -538,7 +538,7 @@ fn normalize2(a: (f64, f64)) -> Result<(f64, f64)> {
 }
 
 /// Signed area of a 2D polygon (positive for CCW).
-fn polygon_signed_area(pts: &[(f64, f64)]) -> f64 {
+pub(crate) fn polygon_signed_area(pts: &[(f64, f64)]) -> f64 {
     let mut sum = 0.0;
     let n = pts.len();
     for i in 0..n {
@@ -549,7 +549,7 @@ fn polygon_signed_area(pts: &[(f64, f64)]) -> f64 {
 }
 
 /// Create a straight line edge between two existing vertices with exact 3D Line curve and 2D pcurve on `face`.
-fn make_line_edge_on_plane(
+pub(crate) fn make_line_edge_on_plane(
     bb: &BRepBuilder,
     v1: &Vertex,
     v2: &Vertex,
@@ -591,7 +591,7 @@ fn make_line_edge_on_plane(
 ///
 /// Always builds a positively-oriented (CCW) 3D `Circle` and 2D `Circle2d`, returning the edge
 /// oriented `Forward` (if arc goes CCW from `v_start` to `v_end`) or `Reversed` (if CW).
-fn make_arc_edge_on_plane(
+pub(crate) fn make_arc_edge_on_plane(
     bb: &BRepBuilder,
     v_start: &Vertex,
     v_end: &Vertex,
@@ -7752,7 +7752,7 @@ fn build_step_tool(
 }
 
 /// Update tracked history faces across a Boolean operation (Cut or Fuse).
-fn advance_history_shapes(
+pub(crate) fn advance_history_shapes(
     tracked: &mut Vec<Shape>,
     modified_fn: impl Fn(&Shape) -> Vec<Shape>,
     is_deleted_fn: impl Fn(&Shape) -> bool,
@@ -7780,7 +7780,7 @@ fn without_placements(s: &Shape) -> Result<Unplaced> {
 /// The solid to work on: its locations baked in, and edges that are not marked as running along their curves on
 /// the faces at the same parameters (a prism's over a B-spline are not) made to. The Booleans do that to their
 /// arguments; a round that needs none keeps the edges beside it as they are.
-fn ready_to_round(s: &Shape) -> Result<(Shape, IndexedDataMapOfShape<Shape>)> {
+pub(crate) fn ready_to_round(s: &Shape) -> Result<(Shape, IndexedDataMapOfShape<Shape>)> {
     let unmarked = |s: &Shape| -> Result<Vec<Edge>> {
         let mut m = IndexedMapOfShape::new();
         top_exp::map_shapes(s, ShapeEnum::Edge, &mut m);
@@ -12267,6 +12267,15 @@ fn run_general_ops(
         }
     }
 
+    finish(current, gen_tracks, mod_tracks)
+}
+
+/// Checks the finished solid and records what became of the edges and faces.
+pub(crate) fn finish(
+    current: Shape,
+    gen_tracks: Vec<(Shape, Vec<Shape>)>,
+    mod_tracks: Vec<(Shape, Vec<Shape>)>,
+) -> Result<(Shape, FilletHistory)> {
     // Final validity verification so we never silently return a corrupted solid.
     // Note: `occt_check` returns `NotImplemented` for `Geom2dInt` self-intersection checks on
     // free-form BSpline pcurves when `geom_controls = true`; in that case fall back to

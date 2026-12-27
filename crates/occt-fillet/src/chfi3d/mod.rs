@@ -15,6 +15,7 @@
 
 pub mod advanced_blends;
 pub(crate) mod axisym_chamfer;
+pub(crate) mod axisym_fillet;
 pub mod blend_section;
 pub mod builder;
 pub mod ch_builder;

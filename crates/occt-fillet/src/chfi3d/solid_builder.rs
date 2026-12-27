@@ -4128,13 +4128,20 @@ fn try_build_sphere_plane_fillet(
         ex_f.next();
     }
     let mut pf_ori = Orientation::Forward;
+    let mut sf_ori = Orientation::Forward;
     let mut ex_f = occt_topo::Explorer::find(input, ShapeEnum::Face);
     while ex_f.more() {
         if ex_f.current().is_same(pf.as_shape()) {
             pf_ori = ex_f.current().orientation();
-            break;
+        }
+        if ex_f.current().is_same(sf.as_shape()) {
+            sf_ori = ex_f.current().orientation();
         }
         ex_f.next();
+    }
+    // A dimple: the solid is outside the sphere.
+    if (s_vol > 0.0) == ((sf_ori == Orientation::Reversed) == sph_ax3.direct()) {
+        return Ok(None);
     }
     let (Some(pf_hs), pf_loc) = brep_tool::surface(&pf) else {
         return Ok(None);
@@ -4901,7 +4908,12 @@ fn fillet_edges(input: &Shape, specs: &[FilletEdgeSpec]) -> Result<(Shape, Fille
         }
     }
 
-    // 4. General analytical solid fillet builder fallback (arbitrary solids, planar-planar &
+    // 4. Whole rings between coaxial turned faces, with a sphere or torus or split round the circle.
+    if let Some(res) = crate::chfi3d::axisym_fillet::try_build_axisymmetric_fillet(input, specs)? {
+        return Ok(res);
+    }
+
+    // 5. General analytical solid fillet builder fallback (arbitrary solids, planar-planar &
     //    plane-cylinder convex/concave edges, multi-edge & connected corners).
     crate::chfi3d::general_builder::build_general_fillet(input, specs)
 }

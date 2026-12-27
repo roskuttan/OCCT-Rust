@@ -98,6 +98,7 @@ Single-threaded, identical inputs, best of 5 runs (`oracle/fillet_bench.cpp` at 
 
 ## 11. Not ported & gaps/follow-ups
 
+- **Whole rings** (`chfi3d/axisym_fillet.rs`, not a port): constant-radius fillets of full circles between coaxial planes, cylinders, cones, spheres and toruses are built exactly, as a revolved tool cut from or fused to the solid. The change of volume is checked against the exact profile; otherwise the general builder takes over. Used when a sphere or torus is involved, or the circle is split. Tests: `tests/ring_fillets.rs`.
 - **Not ported**: `BRepFilletAPI_MakeFillet2d` (2D planar wire fillets); full `TopOpeBRepDS`/`TopOpeBRepBuild` arbitrary curved freeform fillet reconstruction (requires freeform spine walking + general surface-surface trimming/sewing across multi-stripe corners).
 - **Follow-ups**:
   - Generalize `solid_builder.rs` for non-axis-aligned boxes/prisms, arbitrary multi-edge variable-radius chains, and cone/torus/sphere adjacent edges using `BRepBlend::Walking` + `AppSurface`.
