@@ -80,7 +80,7 @@ const TOL: f64 = precision::confusion();
 /// Geometric fingerprint of a face so we can identify `ref_face` or adjacent faces
 /// across sequential BOP rebuilds.
 #[derive(Clone, Debug)]
-enum FaceFingerprint {
+pub(crate) enum FaceFingerprint {
     Plane {
         origin: Pnt,
         normal: Dir,
@@ -108,7 +108,7 @@ enum FaceFingerprint {
 }
 
 impl FaceFingerprint {
-    fn from_face(f: &Face) -> Self {
+    pub(crate) fn from_face(f: &Face) -> Self {
         if let Ok(bas) = BRepAdaptorSurface::new(f, false) {
             match bas.get_type() {
                 SurfaceType::Plane => {
@@ -162,7 +162,7 @@ impl FaceFingerprint {
         Self::Other(f.as_shape().tshape_addr())
     }
 
-    fn matches(&self, other: &FaceFingerprint) -> bool {
+    pub(crate) fn matches(&self, other: &FaceFingerprint) -> bool {
         match (self, other) {
             (
                 Self::Plane { origin: o1, normal: n1 },

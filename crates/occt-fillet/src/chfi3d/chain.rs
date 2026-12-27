@@ -18,6 +18,7 @@ use occt_topo::{
     Vertex,
 };
 
+use crate::chfi3d::general_builder::FaceFingerprint;
 use crate::chfi3d::solid_builder::{ChamferEdgeSpec, FilletEdgeSpec, RadiusLaw};
 use crate::error::{Error, Result};
 
@@ -191,6 +192,7 @@ impl ChainTopology {
     /// of the same convexity `conv0`, skipping any edge in `blocked`.
     fn walk_direction(
         &self,
+        seed: &Edge,
         mut cur_v: Vertex,
         mut t_arriving: Vec3,
         stop_v: &Vertex,
@@ -199,13 +201,13 @@ impl ChainTopology {
         blocked: &mut Vec<Edge>,
     ) -> (Vec<Edge>, bool) {
         let mut chain = Vec::new();
+        let mut supports: Vec<FaceFingerprint> = self.distinct_faces(seed).iter().map(FaceFingerprint::from_face).collect();
         let mut closed = false;
         loop {
-            let mut best: Option<(f64, Edge, Vertex, Vec3)> = None;
+            // Where several edges go on tangentially (a hole that touches a straight edge), the one between
+            // the same two surfaces is the continuation. If that one is taken already, the chain ends here.
+            let mut best: Option<(f64, usize, Edge, Vertex, Vec3)> = None;
             for cand in self.distinct_edges_at(&cur_v) {
-                if blocked.iter().any(|b| b.as_shape().is_same(cand.as_shape())) {
-                    continue;
-                }
                 let faces = self.distinct_faces(&cand);
                 if edge_convexity(&cand, &faces) != Some(conv0) {
                     continue;
@@ -224,13 +226,22 @@ impl ChainTopology {
                     continue;
                 };
                 let c = t_arriving.dot(&t_out);
-                if c >= cos_limit && best.as_ref().is_none_or(|(bc, _, _, _)| c > *bc) {
-                    best = Some((c, cand, next_v, t_arr_next));
+                if c < cos_limit {
+                    continue;
+                }
+                let shared = supports.iter().filter(|s| faces.iter().any(|f| FaceFingerprint::from_face(f).matches(s))).count();
+                let better = best.as_ref().is_none_or(|(bc, bs, ..)| if (c - bc).abs() < 1e-6 { shared > *bs } else { c > *bc });
+                if better {
+                    best = Some((c, shared, cand, next_v, t_arr_next));
                 }
             }
-            let Some((_, next_e, next_v, t_arr_next)) = best else {
+            let Some((_, _, next_e, next_v, t_arr_next)) = best else {
                 break;
             };
+            if blocked.iter().any(|b| b.as_shape().is_same(next_e.as_shape())) {
+                break;
+            }
+            supports = self.distinct_faces(&next_e).iter().map(FaceFingerprint::from_face).collect();
             blocked.push(next_e.clone());
             chain.push(next_e);
             if next_v.as_shape().is_same(stop_v.as_shape()) {
@@ -263,7 +274,7 @@ impl ChainTopology {
         let cos_limit = occt_libm::cos(max_angle) - 1e-12;
 
         let (fwd, closed) =
-            self.walk_direction(v_end.clone(), t_end, &v_start, conv0, cos_limit, blocked);
+            self.walk_direction(seed, v_end.clone(), t_end, &v_start, conv0, cos_limit, blocked);
         if closed {
             let mut out = Vec::with_capacity(1 + fwd.len());
             out.push(seed.clone());
@@ -271,6 +282,7 @@ impl ChainTopology {
             return (out, true);
         }
         let (mut bwd, closed_bwd) = self.walk_direction(
+            seed,
             v_start,
             t_start.reversed(),
             &v_end,
