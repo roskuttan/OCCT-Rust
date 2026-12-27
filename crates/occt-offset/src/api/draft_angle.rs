@@ -35,7 +35,7 @@ use crate::offset2d::{
 use crate::shape_maps::reversed_clone;
 use crate::shell_builders::{
     self, build_convex_polyhedron_from_halfspaces, face_outward_plane, is_convex_polyhedron,
-    is_shell_closed_manifold, is_valid_positive_solid,
+    is_shell_closed_manifold, is_valid_positive_solid, surface_hand,
 };
 
 /// Port of `Draft_ErrorStatus`.
@@ -1433,7 +1433,7 @@ fn outward_normal_at_point(face: &Face, p: Pnt) -> Option<Vec3> {
         1.0
     };
     let mut n = match unwrap_surface(surf.as_ref()) {
-        Surface::Plane(pl) => Vec3::from_dir(pl.position().direction()),
+        s @ Surface::Plane(pl) => Vec3::from_dir(pl.position().direction()).multiplied(surface_hand(s)),
         Surface::Cylinder(cyl) => {
             let v = Vec3::from_points(cyl.location(), &p);
             let ax = Vec3::from_dir(cyl.position().direction());
@@ -1915,7 +1915,7 @@ fn signed_dist_surface(p: Pnt, surf: &Arc<Surface>, ori: Orientation) -> Option<
         }
         _ => return None,
     };
-    Some(d * sign)
+    Some(d * sign * surface_hand(unwrap_surface(surf.as_ref())))
 }
 
 fn sample_interior_point(solid: &Shape, tol: f64) -> Option<Pnt> {

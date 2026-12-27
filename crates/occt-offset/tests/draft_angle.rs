@@ -13,7 +13,7 @@ use occt_brepbuilder::{MakeEdge, MakeFace, MakeWire};
 use occt_check::analyzer::Analyzer as BRepCheckAnalyzer;
 use occt_classify::brep_class::FaceClassifier;
 use occt_geom::{Circle, Curve, Plane, Surface};
-use occt_gp::{Ax2, Ax3, Dir, Pln, Pnt, Vec3};
+use occt_gp::{Ax2, Ax3, Dir, Pln, Pnt, Trsf, Vec3};
 use occt_gprop::brep_gprop;
 use occt_offset::DraftAngle;
 use occt_prim::api::{MakeBox, MakeOneAxis};
@@ -502,4 +502,40 @@ fn every_wall_with_its_own_angle_and_neutral_plane() {
     let r = drafted_each(&part, &own([-4.0, -2.0, -4.0, -2.0], [5.0; 4], &sides));
     let hole = between(5.0, 15.0, |z| (24.0 - (z - 5.0) * (tan(4.0) + tan(2.0))) * (14.0 - (z - 5.0) * (tan(4.0) + tan(2.0))));
     check_draft("pocket, walls leaning in", &r, 40.0 * 30.0 * 15.0 - hole, 1e-6);
+}
+
+/// The faces of a mirrored solid have left-handed frames.
+#[test]
+fn a_mirrored_solid_is_drafted_like_the_plain_one() {
+    let across = Trsf::mirror_ax2(&Ax2::new(Pnt::default(), Dir::DX, Dir::DY).unwrap());
+    let mirrored = |s: &Shape| occt_brepbuilder2::modifier::Transform::new(s, &across, true).unwrap().shape().unwrap().clone();
+    let o = |x: f64, y: f64, z: f64| Pnt::new(-x, y, z);
+
+    // One side and four sides of a box.
+    let bx = mirrored(&MakeBox::new(20.0, 12.0, 10.0).solid().unwrap().into_shape());
+    let side = face_through(&bx, o(20.0, 6.0, 5.0));
+    let inset = 10.0 * 10.0_f64.to_radians().tan();
+    check_draft("one side", &drafted(&bx, &[side], 10.0, Pnt::default(), Dir::DZ), (20.0 - 0.5 * inset) * 1200.0 / 10.0, 1e-6);
+    let sides = [o(20.0, 6.0, 5.0), o(0.0, 6.0, 5.0), o(10.0, 0.0, 5.0), o(10.0, 12.0, 5.0)].map(|p| face_through(&bx, p));
+    let d = 10.0 * 5.0_f64.to_radians().tan();
+    let (a0, a1) = (240.0, (20.0 - 2.0 * d) * (12.0 - 2.0 * d));
+    let v = (10.0 / 6.0) * (a0 + a1 + 4.0 * (20.0 - d) * (12.0 - d));
+    check_draft("four sides", &drafted(&bx, &sides, 5.0, Pnt::default(), Dir::DZ), v, 1e-6);
+
+    // All sides of an L.
+    let pts = [(0.0, 0.0), (40.0, 0.0), (40.0, 12.0), (12.0, 12.0), (12.0, 30.0), (0.0, 30.0)];
+    let plain = make_extruded_poly(&pts, 15.0);
+    let walls = |s: &Shape, sign: f64| {
+        let mid = |i: usize| (0.5 * (pts[i].0 + pts[(i + 1) % 6].0), 0.5 * (pts[i].1 + pts[(i + 1) % 6].1));
+        (0..6).map(|i| face_through(s, Pnt::new(sign * mid(i).0, mid(i).1, 7.0))).collect::<Vec<_>>()
+    };
+    let (want, _) = vol_area(&drafted(&plain, &walls(&plain, 1.0), 3.0, Pnt::default(), Dir::DZ));
+    let l = mirrored(&plain);
+    check_draft("an L", &drafted(&l, &walls(&l, -1.0), 3.0, Pnt::default(), Dir::DZ), want, 1e-6);
+
+    // A cylinder: its wall has a left-handed frame, too.
+    let rod = MakeOneAxis::cylinder(8.0, 12.0).solid().unwrap().into_shape();
+    let (want, _) = vol_area(&drafted(&rod, &[face_through(&rod, Pnt::new(8.0, 0.0, 6.0))], 4.0, Pnt::default(), Dir::DZ));
+    let m = mirrored(&rod);
+    check_draft("a rod", &drafted(&m, &[face_through(&m, Pnt::new(-8.0, 0.0, 6.0))], 4.0, Pnt::default(), Dir::DZ), want, 1e-6);
 }

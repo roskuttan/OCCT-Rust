@@ -122,6 +122,24 @@ fn face_uv_bounds(f: &Face) -> (f64, f64, f64, f64) {
     }
 }
 
+/// -1 for an elementary surface in a left-handed frame, which a mirrored face has, else 1. The normal
+/// `dS/du x dS/dv` of such a plane runs against its axis, and that of the others inwards.
+pub(crate) fn surface_hand(s: &Surface) -> f64 {
+    let pos = match s {
+        Surface::Plane(x) => x.position(),
+        Surface::Cylinder(x) => x.position(),
+        Surface::Cone(x) => x.position(),
+        Surface::Sphere(x) => x.position(),
+        Surface::Torus(x) => x.position(),
+        _ => return 1.0,
+    };
+    if pos.direct() {
+        1.0
+    } else {
+        -1.0
+    }
+}
+
 pub(crate) fn face_outward_plane(f: &Face) -> Option<(Vec3, Pnt)> {
     let surf = bt::surface_transformed(f).ok().flatten()?;
     match unwrap_surface(surf.as_ref()) {
@@ -390,8 +408,8 @@ pub(crate) fn detect_prism_all(shape: &Shape, tol: f64) -> Vec<PrismInfo> {
                 break;
             };
             match unwrap_surface(surf.as_ref()) {
-                Surface::Plane(pl) => {
-                    let mut n = Vec3::from_dir(pl.position().direction());
+                s @ Surface::Plane(pl) => {
+                    let mut n = Vec3::from_dir(pl.position().direction()).multiplied(surface_hand(s));
                     if f.orientation() == Orientation::Reversed {
                         n.reverse();
                     }
@@ -3323,7 +3341,7 @@ fn signed_dist_analytic_face(p: Pnt, orig_face: &Face) -> Option<f64> {
         }
         _ => return None,
     };
-    Some(d * sign)
+    Some(d * sign * surface_hand(unwrap_surface(surf.as_ref())))
 }
 
 /// Find a sample point strictly inside a candidate solid cell.
