@@ -450,3 +450,24 @@ fn a_blend_goes_all_around_the_floor_of_a_pocket() {
     let v = vol_area(&s).0 + G2_AREA * (2.0 * (14.0 + 4.0) + 2.0 * PI * (3.0 - G2_CENTROID));
     assert_close("floor volume", vol_area(&r).0, v, 1e-9);
 }
+
+#[test]
+fn blends_on_opposite_edges_do_not_overlap() {
+    // The ends of the block are 10 wide, so two blends fit there up to a setback of 5.
+    let b = block();
+    let up = |d: f64| {
+        let mut mk = MakeFillet::new(b.clone());
+        for (x, y) in [(20.0, 0.0), (20.0, 10.0)] {
+            mk.add_section(BlendSection::Curvature, d, d, &edge_at(&b, Pnt::new(x, y, 5.0)), None).unwrap();
+        }
+        mk.build();
+        mk
+    };
+    let r = up(5.0);
+    assert!(r.is_done(), "{:?}", r.last_error());
+    assert_valid("touching", r.shape().unwrap());
+    assert_close("touching volume", vol_area(r.shape().unwrap()).0, 2000.0 - 2.0 * G2_AREA * 25.0 * 10.0, 1e-9);
+    for d in [5.001, 5.5, 8.0] {
+        assert!(!up(d).is_done(), "a setback of {d} overlaps");
+    }
+}

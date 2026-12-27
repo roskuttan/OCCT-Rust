@@ -11657,6 +11657,41 @@ fn try_apply_torus_bridge_terminal_sphere_fillets(
     Ok(())
 }
 
+/// Refuse section blends on two parallel edges of a face that is too narrow for both. A curvature-continuous
+/// section leaves its face so flatly that the probes just below the contact do not notice the other one.
+fn check_opposite_sections(prepared: &[PreparedSpec]) -> Result<()> {
+    struct Side<'a> { face: &'a FaceFingerprint, p0: Pnt, u: Vec3, len: f64, d: f64 }
+    let mut sides: Vec<Side<'_>> = Vec::new();
+    for sp in prepared {
+        let (PreparedGeom::PlanarPlanar { p0, u_e, len, f1_fp, f2_fp, .. }, OpParams::Chamfer { section: Some(_), d1, d2, ref_face_fp, .. }) =
+            (&sp.geom, &sp.op)
+        else {
+            continue;
+        };
+        let on_2 = ref_face_fp.as_ref().is_some_and(|rf| rf.matches(f2_fp) && !rf.matches(f1_fp));
+        let (da, db) = if on_2 { (*d2, *d1) } else { (*d1, *d2) };
+        for (face, d) in [(f1_fp, da), (f2_fp, db)] {
+            sides.push(Side { face, p0: *p0, u: Vec3::from_dir(u_e), len: *len, d });
+        }
+    }
+    for (i, a) in sides.iter().enumerate() {
+        for b in &sides[i + 1..] {
+            if a.u.dot(&b.u).abs() < 1.0 - 1e-9 || !a.face.matches(b.face) {
+                continue;
+            }
+            let v = Vec3::from_points(&a.p0, &b.p0);
+            let along = v.dot(&a.u);
+            let end = along + b.len * a.u.dot(&b.u).signum();
+            let beside = along.min(end) < a.len - 1e-7 && along.max(end) > 1e-7;
+            let apart = v.subtracted(&a.u.scaled(along)).magnitude();
+            if beside && apart > 1e-7 && a.d + b.d > apart + 1e-7 {
+                return Err(Error::RadiusTooBig("blends on opposite edges of a face overlap"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Core sequential analytical & rolling-ball solid fillet/chamfer engine.
 fn run_general_ops(
     input: &Shape,
@@ -11689,6 +11724,7 @@ fn run_general_ops(
             }
         }
     }
+    check_opposite_sections(&prepared)?;
     merge_swallowed_tiny_face_specs(&mut prepared);
     // Reject unsupported 3+ convex planar-planar fillet edges meeting at a vertex in the general
     // sequential builder (which lacks 3-edge spherical corner balls on arbitrary polyhedra, so
