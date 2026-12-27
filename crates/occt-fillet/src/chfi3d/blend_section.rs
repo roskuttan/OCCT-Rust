@@ -56,6 +56,19 @@ impl SectionNet {
             weights: self.weights.as_ref().map(|w| w.iter().rev().copied().collect()),
         }
     }
+
+    /// Whether both are the same section but for rounding, so that one tool can have it all along.
+    pub(crate) fn close_to(&self, other: &SectionNet) -> bool {
+        const EPS: f64 = 1e-9;
+        let near = |a: &f64, b: &f64| (a - b).abs() <= EPS;
+        self.poles.len() == other.poles.len()
+            && self.poles.iter().zip(&other.poles).all(|(p, q)| near(&p.0, &q.0) && near(&p.1, &q.1))
+            && match (&self.weights, &other.weights) {
+                (None, None) => true,
+                (Some(v), Some(w)) => v.len() == w.len() && v.iter().zip(w).all(|(a, b)| near(a, b)),
+                _ => false,
+            }
+    }
 }
 
 impl BlendSection {

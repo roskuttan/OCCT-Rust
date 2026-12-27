@@ -381,3 +381,72 @@ fn fillet_shape_modes_are_occts_circle() {
         assert_close("mode area", a, 983.261_056_745_001, 1e-11);
     }
 }
+
+/// A 20 × 10 × 10 block whose upright edges are rounded with radius 3, on all corners or on one.
+fn rounded_block(corners: usize) -> Shape {
+    let b = block();
+    let mut mk = MakeFillet::new(b.clone());
+    let at = [(20.0, 10.0), (0.0, 10.0), (0.0, 0.0), (20.0, 0.0)];
+    for (x, y) in &at[..corners] {
+        mk.add_radius(3.0, &edge_at(&b, Pnt::new(*x, *y, 5.0)));
+    }
+    mk.build();
+    assert!(mk.is_done(), "{:?}", mk.last_error());
+    mk.shape().unwrap().clone()
+}
+
+/// What a curvature-continuous blend of setback 1 takes from a square edge: the area, and how far its
+/// centroid is from either face.
+const G2_AREA: f64 = 0.1;
+const G2_CENTROID: f64 = 10.0 / 63.0;
+
+#[test]
+fn a_run_of_lines_and_arcs_is_one_blend() {
+    // Whichever of its edges are named, the run around the rounded corner is the same.
+    let s = rounded_block(1);
+    let run = [Pnt::new(20.0, 3.5, 10.0), Pnt::new(17.0 + 4.5f64.sqrt(), 7.0 + 4.5f64.sqrt(), 10.0), Pnt::new(8.5, 10.0, 10.0)];
+    let v0 = vol_area(&s).0;
+    let blend = |named: usize, sec: Option<BlendSection>| {
+        let mut mk = MakeFillet::new(s.clone());
+        for (_, p) in run.iter().enumerate().filter(|(i, _)| named >> i & 1 == 1) {
+            let e = edge_at(&s, *p);
+            match &sec {
+                Some(c) => mk.add_section(c.clone(), 1.0, 1.0, &e, None).unwrap(),
+                None => mk.add_radius(1.0, &e),
+            }
+        }
+        mk.build();
+        assert!(mk.is_done(), "edges {named:03b}: {:?}", mk.last_error());
+        assert_valid("run", mk.shape().unwrap());
+        vol_area(mk.shape().unwrap())
+    };
+    let round = blend(0b111, None);
+    let smooth = v0 - G2_AREA * (7.0 + 17.0 + 0.5 * PI * (3.0 - G2_CENTROID));
+    for named in 1..8 {
+        let (v, a) = blend(named, Some(BlendSection::Elliptic));
+        assert_close("elliptic run volume", v, round.0, 1e-9);
+        assert_close("elliptic run area", a, round.1, 1e-9);
+        assert_close("g2 run volume", blend(named, Some(BlendSection::Curvature)).0, smooth, 1e-9);
+    }
+}
+
+#[test]
+fn a_blend_goes_all_around_a_rounded_block() {
+    let s = rounded_block(4);
+    let r = section_blend(&s, &edge_at(&s, Pnt::new(10.0, 0.0, 10.0)), BlendSection::Curvature, 1.0, 1.0, None);
+    assert_valid("around", &r);
+    let v = vol_area(&s).0 - G2_AREA * (2.0 * (14.0 + 4.0) + 2.0 * PI * (3.0 - G2_CENTROID));
+    assert_close("around volume", vol_area(&r).0, v, 1e-9);
+}
+
+#[test]
+fn a_blend_goes_all_around_the_floor_of_a_pocket() {
+    // The rounded block sunk 6 deep into a larger one: along the floor the blend adds material.
+    let tool = rounded_block(4);
+    let big = MakeBox::from_corners(&Pnt::new(-5.0, -5.0, -5.0), &Pnt::new(25.0, 15.0, 6.0)).solid().unwrap().as_shape().clone();
+    let s = Cut::new(big, tool).shape().clone();
+    let r = section_blend(&s, &edge_at(&s, Pnt::new(10.0, 0.0, 0.0)), BlendSection::Curvature, 1.0, 1.0, None);
+    assert_valid("floor", &r);
+    let v = vol_area(&s).0 + G2_AREA * (2.0 * (14.0 + 4.0) + 2.0 * PI * (3.0 - G2_CENTROID));
+    assert_close("floor volume", vol_area(&r).0, v, 1e-9);
+}

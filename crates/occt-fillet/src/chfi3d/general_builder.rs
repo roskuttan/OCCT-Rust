@@ -3435,6 +3435,29 @@ fn build_section_profile_face(
     Ok((face, e_sec))
 }
 
+/// The profile of one segment of a tangent chain: a section blend's own section, or else a round's or chamfer's.
+#[allow(clippy::too_many_arguments)]
+fn chain_profile_face(
+    section: Option<&SectionNet>,
+    pos: &Ax3,
+    corner_uv: (f64, f64),
+    n1_uv: (f64, f64),
+    n2_uv: (f64, f64),
+    is_convex: bool,
+    is_fillet: bool,
+    r_or_d1: f64,
+    d2: f64,
+    margin: f64,
+    chord_ext: f64,
+) -> Result<(Face, Edge)> {
+    match section {
+        Some(net) => build_section_profile_face(pos, corner_uv, n1_uv, n2_uv, is_convex, r_or_d1, d2, margin, net),
+        None => build_profile_face(
+            pos, corner_uv, n1_uv, n2_uv, is_convex, is_fillet, r_or_d1, d2, margin, chord_ext,
+        ),
+    }
+}
+
 /// The section of a section-blend op in the prepared spec's own face order (`d1` on face 1),
 /// for faces meeting at interior angle `theta`.
 fn section_net_for(op: &OpParams, f1_fp: &FaceFingerprint, f2_fp: &FaceFingerprint, theta: f64) -> Result<Option<SectionNet>> {
@@ -8100,6 +8123,8 @@ struct PlanarChainCandidate {
     is_fillet: bool,
     d_plane: f64,
     d_wall: f64,
+    /// A section blend's section, from the plane to the wall.
+    section: Option<SectionNet>,
     seg: TangentChainSeg,
 }
 
@@ -8110,11 +8135,8 @@ fn extract_planar_chain_candidate(
     sp: &PreparedSpec,
     plane_choice: usize,
 ) -> Option<PlanarChainCandidate> {
-    // A section blend, or a ball envelope, is built edge by edge with its own surface.
-    if matches!(
-        sp.op,
-        OpParams::Chamfer { section: Some(_), .. } | OpParams::Fillet { variable: true, envelope: true, .. }
-    ) {
+    // A ball envelope is built edge by edge with its own surface.
+    if matches!(sp.op, OpParams::Fillet { variable: true, envelope: true, .. }) {
         return None;
     }
     match &sp.geom {
@@ -8166,6 +8188,7 @@ fn extract_planar_chain_candidate(
                     (false, dp, dw, dp, dp)
                 }
             };
+            let section = section_net_for(&sp.op, plane_fp, wall_fp, theta).ok()?;
             let ue_v = Vec3::from_dir(u_e);
             Some(PlanarChainCandidate {
                 plane_fp: plane_fp.clone(),
@@ -8175,6 +8198,7 @@ fn extract_planar_chain_candidate(
                 is_fillet,
                 d_plane,
                 d_wall,
+                section,
                 seg: TangentChainSeg {
                     spec_idx,
                     p_start: *p0,
@@ -8243,6 +8267,7 @@ fn extract_planar_chain_candidate(
                     (false, dp, dw)
                 }
             };
+            let section = section_net_for(&sp.op, f1_fp, f2_fp, theta).ok()?;
             let z_v = Vec3::from_dir(z_dir);
             let x_v = Vec3::from_dir(x_dir);
             let y_v = Vec3::from_dir(y_dir);
@@ -8269,6 +8294,7 @@ fn extract_planar_chain_candidate(
                 is_fillet,
                 d_plane,
                 d_wall,
+                section,
                 seg: TangentChainSeg {
                     spec_idx,
                     p_start,
@@ -8316,6 +8342,7 @@ enum ExecutionStep {
         is_fillet: bool,
         d_plane: f64,
         d_wall: f64,
+        section: Option<SectionNet>,
         is_closed: bool,
         segs: Vec<TangentChainSeg>,
     },
@@ -8363,6 +8390,11 @@ fn plan_execution_steps(prepared: &[PreparedSpec]) -> Vec<ExecutionStep> {
                         !cand.is_fillet
                             && (cand.d_plane - seed.d_plane).abs() < 1e-6
                             && (cand.d_wall - seed.d_wall).abs() < 1e-6
+                            && match (&cand.section, &seed.section) {
+                                (None, None) => true,
+                                (Some(a), Some(b)) => a.close_to(b),
+                                _ => false,
+                            }
                     };
                     if cand.plane_fp.matches(&seed.plane_fp)
                         && cand.n_p.dot(&seed.n_p) > 1.0 - 1e-3
@@ -8444,6 +8476,7 @@ fn plan_execution_steps(prepared: &[PreparedSpec]) -> Vec<ExecutionStep> {
                 is_fillet: seed.is_fillet,
                 d_plane: seed.d_plane,
                 d_wall: seed.d_wall,
+                section: seed.section,
                 is_closed,
                 segs: chain,
             });
@@ -9068,6 +9101,7 @@ fn build_tangent_chain_tool(
     is_fillet: bool,
     d_plane: f64,
     d_wall: f64,
+    section: Option<&SectionNet>,
     is_closed: bool,
     segs: &[TangentChainSeg],
     concave_ext: (f64, f64),
@@ -9603,7 +9637,8 @@ fn build_tangent_chain_tool(
                     let y_v = Vec3::from_dir(pos.y_direction());
                     let n1_uv = (0.0, n_p.dot(&y_v));
                     let n2_uv = (n_w.dot(&x_v), n_w.dot(&y_v));
-                    let (face, blend_edge) = build_profile_face(
+                    let (face, blend_edge) = chain_profile_face(
+                        section,
                         &pos,
                         (0.0, 0.0),
                         n1_uv,
@@ -9700,7 +9735,8 @@ fn build_tangent_chain_tool(
                     let n2_uv = (n2_rz.0, n2_rz.1 * y_sign);
                     let seg_d_plane = if is_fillet { seg.r_start } else { d_plane };
                     let seg_d_wall = if is_fillet { seg.r_start } else { d_wall };
-                    let (face, blend_edge) = build_profile_face(
+                    let (face, blend_edge) = chain_profile_face(
+                        section,
                         &pos,
                         (*radius, 0.0),
                         n1_uv,
@@ -9899,7 +9935,8 @@ fn build_tangent_chain_tool(
                         margin,
                     )?
                 } else {
-                    build_profile_face(
+                    chain_profile_face(
+                        section,
                         &pos,
                         (0.0, 0.0),
                         n1_uv,
@@ -10032,7 +10069,8 @@ fn build_tangent_chain_tool(
                         margin,
                     )?
                 } else {
-                    build_profile_face(
+                    chain_profile_face(
+                        section,
                         &pos,
                         (*radius, 0.0),
                         n1_uv,
@@ -11971,6 +12009,7 @@ fn run_general_ops(
                 is_fillet,
                 d_plane,
                 d_wall,
+                section,
                 is_closed,
                 segs,
             } => {
@@ -11992,6 +12031,7 @@ fn run_general_ops(
                     *is_fillet,
                     *d_plane,
                     *d_wall,
+                    section.as_ref(),
                     *is_closed,
                     segs,
                     (
