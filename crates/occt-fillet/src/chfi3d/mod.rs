@@ -29,6 +29,7 @@ pub(crate) mod mitre_chamfer;
 pub(crate) mod polyhedron_fillet;
 pub(crate) mod rim_loop;
 pub(crate) mod rolling_ball;
+pub(crate) mod rooms;
 pub mod solid_builder;
 pub(crate) mod sphere_grid;
 pub(crate) mod spline_blends;

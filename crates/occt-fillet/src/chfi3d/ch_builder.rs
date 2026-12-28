@@ -287,13 +287,19 @@ impl ChFi3dChBuilder {
                 crate::chfi3d::spline_blends::try_fallback_chamfer(shape, specs).map_err(|_| e)
             })
         };
-        let turned = crate::chfi3d::turned_edge::chamfer_turned(&self.base.my_shape, &expanded);
-        let shape = &self.base.my_shape;
         let edge = |s: &ChamferEdgeSpec| s.edge.clone();
-        let built = turned
-            .or_else(|_| build(shape, &expanded))
-            .or_else(|e| crate::chfi3d::merged_walls::with_merged_walls(shape, &expanded, edge, &build).map_err(|_| e))
-            .or_else(|e| crate::chfi3d::sphere_grid::with_turned_grids(shape, &expanded, edge, &build).map_err(|_| e));
+        let whole = |shape: &Shape, specs: &[ChamferEdgeSpec]| {
+            crate::chfi3d::turned_edge::chamfer_turned(shape, specs)
+                .or_else(|_| build(shape, specs))
+                .or_else(|e| crate::chfi3d::merged_walls::with_merged_walls(shape, specs, edge, &build).map_err(|_| e))
+                .or_else(|e| crate::chfi3d::sphere_grid::with_turned_grids(shape, specs, edge, &build).map_err(|_| e))
+        };
+        let shape = &self.base.my_shape;
+        let built = if crate::chfi3d::rooms::has_rooms(shape) {
+            crate::chfi3d::rooms::skin_by_skin(shape, &expanded, edge, whole)
+        } else {
+            whole(shape, &expanded)
+        };
         match built {
             Ok((shape, hist)) => {
                 self.base.my_r_shape = Some(shape);

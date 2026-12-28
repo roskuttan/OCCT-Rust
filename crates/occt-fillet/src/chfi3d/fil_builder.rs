@@ -395,14 +395,20 @@ impl ChFi3dFilBuilder {
                 crate::chfi3d::spline_blends::try_fallback_fillet(shape, specs).map_err(|_| e)
             })
         };
-        let turned = crate::chfi3d::turned_edge::fillet_turned(&self.base.my_shape, &expanded);
-        let shape = &self.base.my_shape;
         let edge = |s: &FilletEdgeSpec| s.edge.clone();
-        let built = turned
-            .or_else(|_| build(shape, &expanded))
-            .or_else(|e| crate::chfi3d::merged_walls::with_merged_walls(shape, &expanded, edge, &build).map_err(|_| e))
-            .or_else(|e| crate::chfi3d::earlier_rounds::with_earlier_rounds_last(shape, &expanded, &build).map_err(|_| e))
-            .or_else(|e| crate::chfi3d::sphere_grid::with_turned_grids(shape, &expanded, edge, &build).map_err(|_| e));
+        let whole = |shape: &Shape, specs: &[FilletEdgeSpec]| {
+            crate::chfi3d::turned_edge::fillet_turned(shape, specs)
+                .or_else(|_| build(shape, specs))
+                .or_else(|e| crate::chfi3d::merged_walls::with_merged_walls(shape, specs, edge, &build).map_err(|_| e))
+                .or_else(|e| crate::chfi3d::earlier_rounds::with_earlier_rounds_last(shape, specs, &build).map_err(|_| e))
+                .or_else(|e| crate::chfi3d::sphere_grid::with_turned_grids(shape, specs, edge, &build).map_err(|_| e))
+        };
+        let shape = &self.base.my_shape;
+        let built = if crate::chfi3d::rooms::has_rooms(shape) {
+            crate::chfi3d::rooms::skin_by_skin(shape, &expanded, edge, whole)
+        } else {
+            whole(shape, &expanded)
+        };
         match built {
             Ok((shape, hist)) => {
                 self.base.my_r_shape = Some(shape);

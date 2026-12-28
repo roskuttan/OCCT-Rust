@@ -262,7 +262,7 @@ fn is_degen(e: &Edge) -> bool {
 }
 
 /// Compute signed volume of a closed shape.
-fn shape_volume(s: &Shape) -> f64 {
+pub(crate) fn shape_volume(s: &Shape) -> f64 {
     brep_gprop::volume_properties(s, false, false)
         .map(|g| g.mass())
         .unwrap_or(0.0)
@@ -4112,6 +4112,21 @@ fn try_build_sphere_plane_fillet(
 
     // Find true outward normal of `pf` inside `input` (accounting for solid shell orientation).
     let s_vol = if shape_volume(input) >= 0.0 { 1.0 } else { -1.0 };
+
+    // A ball is built below, not a hollow: there the round lies on the sphere's other side.
+    let mut ex_f = occt_topo::Explorer::find(input, ShapeEnum::Face);
+    while ex_f.more() {
+        if ex_f.current().is_same(sf.as_shape()) {
+            let p = sph_s.d1(0.0, 0.0)?;
+            let outwards = p.d1u.crossed(&p.d1v).dot(&Vec3::from_points(sph_s.position().location(), &p.p));
+            let turned = if ex_f.current().orientation() == Orientation::Reversed { -1.0 } else { 1.0 };
+            if s_vol * outwards * turned < 0.0 {
+                return Ok(None);
+            }
+            break;
+        }
+        ex_f.next();
+    }
     let mut pf_ori = Orientation::Forward;
     let mut ex_f = occt_topo::Explorer::find(input, ShapeEnum::Face);
     while ex_f.more() {

@@ -4,7 +4,7 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use occt_bop::Cut;
+use occt_bop::{Common, Cut};
 use occt_brepbuilder::{MakeEdge, MakeFace, MakeWire};
 use occt_check::Analyzer;
 use occt_fillet::{FilletShape, MakeChamfer, MakeFillet};
@@ -131,4 +131,107 @@ fn the_floor_of_a_niche() {
     let got = volume("rounded", &out) - volume("niche", &niche);
     assert!((got - fill).abs() < 1e-6, "{got} instead of {fill}");
     assert!(edges(&out, |e| !matches!(bt::curve(e).0.as_deref(), Some(Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)))).is_empty());
+}
+
+fn ball(at: f64, r: f64) -> Shape {
+    let axes = Ax2::new(Pnt::new(0., 0., at), Dir::DZ, Dir::DX).unwrap();
+    MakeOneAxis::sphere_axes(axes, r).solid().unwrap().clone().into_shape()
+}
+
+fn block(lo: [f64; 3], hi: [f64; 3]) -> Shape {
+    let p = |c: [f64; 3]| Pnt::new(c[0], c[1], c[2]);
+    MakeBox::from_corners(&p(lo), &p(hi)).solid().unwrap().clone().into_shape()
+}
+
+fn round(s: &Shape, r: f64, e: &Edge) -> Shape {
+    let mut mk = MakeFillet::new(s.clone());
+    mk.add_radius(r, e);
+    mk.build();
+    mk.shape().unwrap_or_else(|e| panic!("{e:?}")).clone()
+}
+
+/// The volume between two radii about the z axis, from `a` up to `b`.
+fn between(a: f64, b: f64, inner: impl Fn(f64) -> f64, outer: impl Fn(f64) -> f64) -> f64 {
+    let n = 200_000;
+    // (Closer together towards both ends, where the round runs level.)
+    let z = |i: usize| a + (b - a) * 0.5 * (1. - (PI * i as f64 / n as f64).cos());
+    let area = |z: f64| PI * (outer(z).powi(2) - inner(z).powi(2));
+    (0..n).map(|i| area(0.5 * (z(i) + z(i + 1))) * (z(i + 1) - z(i))).sum()
+}
+
+/// The rim of a round hollow in a block's top: the ball rolls in the block beside the hollow, not in it, whether
+/// the hollow is deeper than half a ball or shallower.
+#[test]
+fn the_rim_of_a_round_hollow() {
+    let (big, r) = (3.7, 0.7);
+    for depth in [-1.7, 0., 1.2] {
+        let s = Cut::new(block([-10., -10., -10.], [10., 10., 0.]), ball(depth, big)).shape().clone();
+        let rim = edges(&s, |e| {
+            let m = middle(e);
+            m.z().abs() < 1e-9 && m.x().hypot(m.y()) < 5.
+        });
+        assert_eq!(rim.len(), 1);
+        let out = round(&s, r, &rim[0]);
+        let around = ((big + r).powi(2) - (r + depth).powi(2)).sqrt();
+        let low = depth - (r + depth) * big / (big + r);
+        let gone = between(
+            low,
+            0.,
+            |z| (big * big - (z - depth).powi(2)).sqrt(),
+            |z| around - (r * r - (z + r).powi(2)).max(0.).sqrt(),
+        );
+        let got = volume("hollow", &s) - volume("round", &out);
+        assert!((got - gone).abs() < 1e-6, "depth {depth}: {got} taken away against {gone}");
+    }
+}
+
+/// The floor of a domed room inside a block: the ball rolls in the room and the round fills its corner.
+#[test]
+fn the_floor_of_a_dome() {
+    let (big, r) = (3.7, 0.7);
+    for up in [-1.2, 0., 1.7] {
+        let room = Common::new(block([-5., -5., 0.], [5., 5., 8.]), ball(up, big)).shape().clone();
+        let s = Cut::new(block([-10., -10., -10.], [10., 10., 10.]), room).shape().clone();
+        let rim = edges(&s, |e| {
+            let m = middle(e);
+            m.z().abs() < 1e-9 && m.x().hypot(m.y()) < 5.
+        });
+        assert_eq!(rim.len(), 1);
+        let out = round(&s, r, &rim[0]);
+        let around = ((big - r).powi(2) - (r - up).powi(2)).sqrt();
+        let high = up + (r - up) * big / (big - r);
+        let filled = between(
+            0.,
+            high,
+            |z| around + (r * r - (z - r).powi(2)).max(0.).sqrt(),
+            |z| (big * big - (z - up).powi(2)).sqrt(),
+        );
+        let got = volume("round", &out) - volume("dome", &s);
+        assert!((got - filled).abs() < 1e-6, "up {up}: {got} filled against {filled}");
+        let mut shells = Explorer::find(&out, ShapeEnum::Shell);
+        assert!(shells.more());
+        shells.next();
+        assert!(shells.more(), "up {up}: the room is no shell of its own");
+    }
+}
+
+/// A round of the block's own edge that would open the room beneath it is refused.
+#[test]
+fn a_round_that_opens_a_room() {
+    let s = Cut::new(block([0., 0., 0.], [10., 10., 10.]), block([0.5, 3., 0.5], [5., 7., 5.])).shape().clone();
+    let rim = edges(&s, |e| {
+        let m = middle(e);
+        m.x().abs() < 1e-9 && m.z().abs() < 1e-9
+    });
+    assert_eq!(rim.len(), 1);
+    let on = |r: f64| {
+        let mut mk = MakeFillet::new(s.clone());
+        mk.add_radius(r, &rim[0]);
+        mk.build();
+        mk.shape().ok().cloned()
+    };
+    let (r, whole) = (1., volume("room", &s));
+    let gone = whole - volume("round", &on(r).unwrap());
+    assert!((gone - 10. * r * r * (1. - PI / 4.)).abs() < 1e-9, "{gone}");
+    assert!(on(3.).is_none(), "the round runs through the room");
 }
