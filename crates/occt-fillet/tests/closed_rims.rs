@@ -235,3 +235,47 @@ fn a_round_that_opens_a_room() {
     assert!((gone - 10. * r * r * (1. - PI / 4.)).abs() < 1e-9, "{gone}");
     assert!(on(3.).is_none(), "the round runs through the room");
 }
+
+/// Every edge of a prism with two sharp upright edges rounded, up to a ball that hardly has room between them:
+/// a ball sits in each corner, and what is left is all that a ball of that radius reaches inside.
+#[test]
+fn balls_in_the_corners_of_a_thin_prism() {
+    let (big, h) = (8.3, 22.7);
+    let rod = |x: f64| {
+        // Its seam on the side that is cut away.
+        let axes = Ax2::new(Pnt::new(x, 0., 0.), Dir::DZ, Dir::new(x, 0., 0.).unwrap()).unwrap();
+        MakeOneAxis::cylinder_axes(axes, big, h).solid().unwrap().clone().into_shape()
+    };
+    let off = 2.4;
+    // The ball's centre keeps to a prism smaller by the radius all around: its section's area and outline.
+    let lens = |r: f64| {
+        let (b, f) = (big - r, (off / (big - r)).acos());
+        (2. * b * b * (f - f.sin() * f.cos()), 4. * b * f)
+    };
+    let half = |r: f64| {
+        let (b, f) = (big - r, ((r - off) / (big - r)).acos());
+        (b * b * (f - f.sin() * f.cos()), 2. * b * (f + f.sin()))
+    };
+    let both = Common::new(rod(-off), rod(off)).shape().clone();
+    let flat = Common::new(rod(-off), block([-2. * off, -9., -1.], [9., 9., 30.])).shape().clone();
+    let cases: [(&str, Shape, &dyn Fn(f64) -> (f64, f64), &[f64]); 2] = [
+        ("two arcs", both, &lens, &[1., 4., 4.7, 5.25, 5.6]),
+        ("an arc and a flat side", flat, &half, &[1., 3., 4.5, 5.]),
+    ];
+    for (name, s, inner, radii) in cases {
+        let all = edges(&s, |_| true);
+        assert_eq!(all.len(), 6, "{name}");
+        for &r in radii {
+            let mut mk = MakeFillet::new(s.clone());
+            for e in &all {
+                mk.add_radius(r, e);
+            }
+            mk.build();
+            let out = mk.shape().unwrap_or_else(|e| panic!("{name}, {r}: {e:?}")).clone();
+            let ((a, p), k) = (inner(r), h - 2. * r);
+            let want = a * k + r * (2. * a + p * k) + r * r * PI * (k + p / 2.) + 4. / 3. * PI * r * r * r;
+            let got = volume(name, &out);
+            assert!((got - want).abs() < 1e-5, "{name}, {r}: {got} instead of {want}");
+        }
+    }
+}

@@ -491,10 +491,27 @@ pub(super) fn wall_cut(
 }
 
 /// Where a round's ball also comes to rest on a third face: `a` and the ball's centre.
+///
+/// It may do so at the round's other end as well, where the same two walls meet again. A large ball has
+/// hardly any way between the two, so the search starts at several distances and the place nearest to this
+/// end's vertex is the one.
 pub(super) fn rest_on(path: &Path, end: usize, third: &Support) -> Result<(f64, V3)> {
+    let at = path.at_vertex[end];
+    let inward = if end == 0 { path.r } else { -path.r };
+    let mut best = rest_from(path, at + inward, third);
+    for part in [0.5, 0.25, 0.1] {
+        let Ok(next) = rest_from(path, at + part * inward, third) else { continue };
+        if !best.as_ref().is_ok_and(|b| (b.0 - at).abs() <= (next.0 - at).abs() + ON_BOTH) {
+            best = Ok(next);
+        }
+    }
+    best
+}
+
+/// The place [`rest_on`] looks for, searched from `a`.
+fn rest_from(path: &Path, mut a: f64, third: &Support) -> Result<(f64, V3)> {
     let lost = || Error::NotDone("no ball rests on the three faces of a corner");
     let r = path.r;
-    let mut a = path.at_vertex[end] + if end == 0 { r } else { -r };
     let mut s = path.at(a)?;
     let (mut u, mut v) = third.project(s.c).ok_or_else(lost)?;
     let scale = 1.0 + norm(s.c);

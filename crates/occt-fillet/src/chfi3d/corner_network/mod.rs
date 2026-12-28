@@ -69,7 +69,7 @@ pub(crate) struct Network {
     /// Which of the edges asked about.
     pub edges: Vec<usize>,
     /// The other steps can build it too, should the network turn it down: the faces at its corners
-    /// are all planes, or it has no corners.
+    /// are all planes, or it has no corners, or only convex ones where two rounds meet.
     pub optional: bool,
     /// Its edges are convex.
     pub convex: bool,
@@ -258,7 +258,9 @@ pub(crate) fn networks(
                 if !(planar && (convex || inner)) {
                     out.push(Network {
                         edges: group,
-                        optional: planar || convex,
+                        // Those steps leave a convex corner where three rounds meet pointed, without a ball.
+                        optional: planar
+                            || convex && !spots.iter().any(|s| matches!(s, Spot::Three { .. })),
                         convex,
                     });
                 }
