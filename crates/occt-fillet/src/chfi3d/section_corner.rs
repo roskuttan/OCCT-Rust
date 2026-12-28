@@ -26,7 +26,8 @@
 //!
 //! The map from `X` to space is affine, so the edges need not be square to each other, but on each
 //! face the contact lines of its two edges have to cross at one distance `a` along each edge.
-//! Corners that do not allow that, and all with something else in the way, keep their creases.
+//! Where they do not, [`super::section_uneven`] does it for sections without curvature at their contacts.
+//! Other corners, and all with something else in the way, keep their creases.
 
 use std::sync::Arc;
 
@@ -170,7 +171,7 @@ pub(crate) fn round(shape: &Shape, v: Pnt, arms: &[Arm; 3]) -> Result<Option<Rou
         _ => return Err(Error::NotDone("a corner's blends do not lie around it")),
     };
     let ends: [Edge; 3] = ends.try_into().map_err(|_| Error::NotDone("three ends"))?;
-    let patch = patch(&fr, net, &ends, vertex(2))?.as_shape().oriented(out);
+    let patch = patch(even(&fr, net)?, &ends, vertex(2))?.as_shape().oriented(out);
 
     let more = [(patch.clone(), changed[0].0.clone())];
     let Some(shape) = exchange(shape, &changed, &more)? else {
@@ -183,16 +184,8 @@ pub(crate) fn round(shape: &Shape, v: Pnt, arms: &[Arm; 3]) -> Result<Option<Rou
     }))
 }
 
-/// The patch itself, forward. `ends` are the sections at the ends of the three blends: on edge 0 and
-/// on edge 1 from the contact point `tip` on the face without edge 2, on edge 2 from the one on the
-/// face without edge 1.
-pub(super) fn patch(
-    fr: &Frame,
-    net: &SectionNet,
-    ends: &[Edge; 3],
-    at_tip: &Vertex,
-) -> Result<Face> {
-    let bb = BRepBuilder;
+/// The surface of the patch at an even corner.
+pub(super) fn even(fr: &Frame, net: &SectionNet) -> Result<Surface> {
     let n = net.poles.len();
     let mut poles = Vec::with_capacity(n * n);
     let mut weights = Vec::with_capacity(n * n);
@@ -204,11 +197,22 @@ pub(super) fn patch(
             weights.push(net.weights.as_ref().map_or(1.0, |w| w[i] * w[j]));
         }
     }
-    let surf = match net.weights {
+    Ok(Surface::Bezier(match net.weights {
         Some(_) => BezierSurface::new_rational(&poles, &weights, n)?,
         None => BezierSurface::new(&poles, n)?,
-    };
-    let patch = bb.make_face(Some(Arc::new(Surface::Bezier(surf))), TOL);
+    }))
+}
+
+/// The patch itself, forward. `ends` are the sections at the ends of the three blends: on edge 0 and
+/// on edge 1 from the contact point `tip` on the face without edge 2, on edge 2 from the one on the
+/// face without edge 1.
+pub(super) fn patch(
+    surf: Surface,
+    ends: &[Edge; 3],
+    at_tip: &Vertex,
+) -> Result<Face> {
+    let bb = BRepBuilder;
+    let patch = bb.make_face(Some(Arc::new(surf)), TOL);
     // Where `v = 0` the side is one point.
     let tip = bb.make_edge(None, TOL);
     bb.degenerated(&tip, true)?;
@@ -401,10 +405,13 @@ pub(super) fn on_strip(c: &BezierCurve, f: &Face) -> Result<Option<HCurve2d>> {
         return Ok(None);
     };
     let n = c.poles().len();
-    if !loc.is_identity() || q.poles().len() != n {
+    if !loc.is_identity() {
         return Ok(None);
     }
     let d = Vec3::from_dir(ex.direction());
+    if q.poles().len() != n {
+        return bent_on_strip(c, &s, q, &d);
+    }
     for turned in [false, true] {
         let own = |m: usize| if turned { n - 1 - m } else { m };
         let gap = |m: usize| Vec3::from_points(&q.poles()[own(m)], &c.poles()[m]);
@@ -428,6 +435,28 @@ pub(super) fn on_strip(c: &BezierCurve, f: &Face) -> Result<Option<HCurve2d>> {
             }
         }
         return Ok(Some(pc));
+    }
+    Ok(None)
+}
+
+/// The same for an end that is not flat, with the section's parameter.
+fn bent_on_strip(c: &BezierCurve, s: &Surface, section: &BezierCurve, d: &Vec3) -> Result<Option<HCurve2d>> {
+    let n = c.poles().len();
+    // The section lies square to the direction, so any of its points will do.
+    let v = |p: &Pnt| Vec3::from_points(&section.poles()[0], p).dot(d);
+    for turned in [false, true] {
+        let u = |m: usize| (if turned { n - 1 - m } else { m }) as f64 / (n - 1) as f64;
+        let poles = c.poles().iter().enumerate().map(|(m, p)| Pnt2d::new(u(m), v(p))).collect();
+        let pc = Curve2d::Bezier(BezierCurve2d::new(poles)?);
+        let mut off = 0.0f64;
+        for i in 0..=32 {
+            let t = f64::from(i) / 32.0;
+            let uv = pc.value(t)?;
+            off = off.max(s.value(uv.x(), uv.y())?.distance(&c.value(t)?));
+        }
+        if off <= TOL {
+            return Ok(Some(Arc::new(pc)));
+        }
     }
     Ok(None)
 }

@@ -29,6 +29,7 @@ use occt_topo::{
 
 use super::blend_section::SectionNet;
 use super::corner_network::check_loops;
+use super::section_uneven::{self, Way};
 use super::section_corner::{
     all, edge_on, exchange, line2, on_strip, patch, section_curve, Arm, Frame,
 };
@@ -324,8 +325,7 @@ pub(crate) fn build(shape: &Shape, blends: &[Blend]) -> Result<Option<Built>> {
     }
     let mut patches = Vec::new();
     for c in corners {
-        let net = placed[c.arms[0]].net;
-        let f = patch(&c.frame, net, &c.sections, &c.tip)?;
+        let f = patch(c.surface, &c.sections, &c.tip)?;
         // The patch goes along its side at the first blend backward, so the blend has to go forward.
         let p = &placed[c.arms[0]];
         let Some(fwd) = goes_forward(p, &c.sections[0]) else {
@@ -474,7 +474,7 @@ fn end_on_face(solid: &Solid, p: &mut Placed, v: &Vertex, made: &mut Made) -> Re
 
 struct Corner {
     v: Vertex,
-    frame: Frame,
+    surface: Surface,
     arms: [usize; 3],
     sections: [Edge; 3],
     tip: Vertex,
@@ -491,12 +491,14 @@ fn end_in_corner(
     let bb = BRepBuilder;
     let net = placed[arms[0]].net.clone();
     let mut three = Vec::with_capacity(3);
+    let mut even = true;
     for i in arms {
         let p = &placed[i];
         let (a, b) = (p.reach[0].magnitude(), p.reach[1].magnitude());
-        if (a - b).abs() > TOL || !p.net.close_to(&net) {
+        if !p.net.close_to(&net) {
             return Ok(None);
         }
+        even &= (a - b).abs() <= TOL;
         let Some(along) = solid.away(p.side, v) else {
             return Ok(None);
         };
@@ -512,8 +514,31 @@ fn end_in_corner(
     let Ok(three) = <[Arm; 3]>::try_from(three) else {
         return Ok(None);
     };
-    let Some(frame) = Frame::new(brep_tool::pnt(v), &three) else {
-        return Ok(None);
+    let at = brep_tool::pnt(v);
+    // Where the contact lines cross at one distance along each edge, the ends are flat.
+    let (points, curves, surface) = if let Some(fr) = Frame::new(at, &three).filter(|_| even) {
+        let mut curves = Vec::with_capacity(3);
+        for (i, j, k, _, _) in super::section_corner::SIDES {
+            curves.push(section_curve(&net, &fr.v.translated(&fr.e[i]), &fr.e[j], &fr.e[k])?);
+        }
+        let points = [0, 1, 2].map(|k| fr.at([0, 1, 2].map(|n| if n == k { 0.0 } else { 1.0 })));
+        (points, curves, super::section_corner::even(&fr, &net)?)
+    } else {
+        let mut ways = Vec::with_capacity(3);
+        for i in 0..3 {
+            let p = &placed[arms[i]];
+            let mut reach = [Vec3::new(0.0, 0.0, 0.0); 3];
+            for j in (0..3).filter(|j| *j != i) {
+                let Some(n) = p.faces.iter().position(|f| placed[arms[j]].faces.contains(f)) else {
+                    return Ok(None);
+                };
+                reach[j] = p.reach[n];
+            }
+            ways.push(Way { along: three[i].along, reach });
+        }
+        let Ok(ways) = <[Way; 3]>::try_from(ways) else { return Ok(None) };
+        let Some(c) = section_uneven::corner(at, &ways, &net)? else { return Ok(None) };
+        (c.contact, c.ends.to_vec(), c.patch)
     };
     // The contact point on the face without edge k.
     let mut contact = Vec::with_capacity(3);
@@ -529,21 +554,12 @@ fn end_in_corner(
         if !inner(p, &three[j].along) || !inner(q, &three[i].along) {
             return Ok(None);
         }
-        let at = bb.make_vertex(
-            &frame.at([0, 1, 2].map(|n| if n == k { 0.0 } else { 1.0 })),
-            TOL,
-        );
+        let at = bb.make_vertex(&points[k], TOL);
         made.contact.push((v.clone(), *f, at.clone()));
         contact.push(at);
     }
     let mut sections = Vec::with_capacity(3);
-    for (i, j, k, from, to) in super::section_corner::SIDES {
-        let c = section_curve(
-            &net,
-            &frame.v.translated(&frame.e[i]),
-            &frame.e[j],
-            &frame.e[k],
-        )?;
+    for ((i, _, _, from, to), c) in super::section_corner::SIDES.into_iter().zip(curves) {
         let e = edge_on(Curve::Bezier(c), (0.0, 1.0), &contact[from], &contact[to])?;
         let p = &mut placed[arms[i]];
         let starts = made
@@ -558,7 +574,7 @@ fn end_in_corner(
     };
     Ok(Some(Corner {
         v: v.clone(),
-        frame,
+        surface,
         arms,
         sections,
         tip: contact[2].clone(),

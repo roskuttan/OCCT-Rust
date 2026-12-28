@@ -683,8 +683,105 @@ fn a_hole_in_the_way_is_not_covered() {
     }
 }
 
+/// Each patch meets its blends without a turn and without a jump in curvature: along the direction of
+/// the blend beside a side, the patch does not bend there, whatever it is measured against.
+fn assert_goes_on(label: &str, r: &Shape, dirs: &[Vec3], want: usize) {
+    use occt_geom::GeomSurface;
+    let mut patches = 0;
+    for f in faces(r) {
+        let s = bt::surface(&f).0.unwrap();
+        if !matches!(&*s, Surface::Bezier(_)) {
+            continue;
+        }
+        patches += 1;
+        let mut worst = [[0.0f64; 2]; 3];
+        for (side, w) in worst.iter_mut().enumerate() {
+            // The blend that suits the whole side.
+            let mut best = [f64::INFINITY; 2];
+            for e in dirs {
+                let mut off = [0.0f64; 2];
+                for i in 1..=20 {
+                    let t = i as f64 / 20.0;
+                    let (u, v) = [(t, 1.0), (0.0, t), (1.0, t)][side];
+                    let d = s.d2(u, v).unwrap();
+                    let n = d.d1u.crossed(&d.d1v).normalized().unwrap();
+                    let (g11, g12, g22) = (d.d1u.dot(&d.d1u), d.d1u.dot(&d.d1v), d.d1v.dot(&d.d1v));
+                    let (l, m, k) = (d.d2u.dot(&n), d.d2uv.dot(&n), d.d2v.dot(&n));
+                    let (a, b) = (e.dot(&d.d1u), e.dot(&d.d1v));
+                    let det = g11 * g22 - g12 * g12;
+                    let (x, y) = ((a * g22 - b * g12) / det, (b * g11 - a * g12) / det);
+                    let bend = ((x * l + y * m) / g11.sqrt()).hypot((x * m + y * k) / g22.sqrt());
+                    off = [off[0].max(n.dot(e).abs()), off[1].max(bend)];
+                }
+                if off[0] < best[0] {
+                    best = off;
+                }
+            }
+            *w = best;
+        }
+        assert!(worst.iter().all(|w| w[0] < 1e-9 && w[1] < 1e-8), "{label}: {worst:?}");
+    }
+    assert_eq!(patches, want, "{label}");
+}
+
+fn directions(s: &Shape) -> Vec<Vec3> {
+    edges(s)
+        .iter()
+        .map(|e| {
+            let (p, q) = top_exp::vertices(e, false);
+            Vec3::from_points(&bt::pnt(&p), &bt::pnt(&q)).normalized().unwrap()
+        })
+        .collect()
+}
+
+fn ngon(n: usize, r: f64) -> Vec<(f64, f64)> {
+    (0..n).map(|i| (2.0 * PI / n as f64 * i as f64).sin_cos()).map(|(s, c)| (r * c, r * s)).collect()
+}
+
 #[test]
-fn a_corner_with_unlike_angles_keeps_its_creases() {
+fn blends_meet_in_one_patch_at_any_angles() {
+    let shapes = [
+        ("six sides", prism_xy(&ngon(6, 10.0), 8.0)),
+        ("three sides", prism_xy(&ngon(3, 10.0), 8.0)),
+        ("twelve sides", prism_xy(&ngon(12, 20.0), 8.0)),
+        ("uneven", prism_xy(&[(0.0, 0.0), (20.0, 0.0), (15.0, 12.0), (3.0, 9.0)], 8.0)),
+    ];
+    for (label, s) in &shapes {
+        let (n, corners) = (edges(s).len(), edges(s).len() / 3 * 2);
+        for d in [0.2, 1.0, 1.8] {
+            let mk = blend_all(s, &edges(s), &BlendSection::Curvature, d);
+            let r = mk.shape().unwrap();
+            assert_valid(label, r);
+            assert_eq!(faces(r).len(), faces(s).len() + n + corners, "{label} {d}");
+            assert_goes_on(label, r, &directions(s), corners);
+            // All but what the corners take is known, and they take little.
+            let (v, whole) = (vol_area(r).0, vol_area(s).0);
+            assert!(v < whole && v > whole - 0.5 * d * d * directions(s).len() as f64 * 25.0, "{label} {d}: {v} of {whole}");
+        }
+    }
+}
+
+#[test]
+fn blends_of_unlike_sizes_meet_in_one_patch() {
+    let b = block();
+    let near = |e: &Edge| {
+        let (p, q) = top_exp::vertices(e, false);
+        [p, q].iter().any(|v| bt::pnt(v).distance(&Pnt::new(0.0, 0.0, 0.0)) < 1e-6)
+    };
+    let at: Vec<Edge> = edges(&b).into_iter().filter(near).collect();
+    let mut mk = MakeFillet::new(b.clone());
+    for (e, d) in at.iter().zip([1.0, 1.5, 2.5]) {
+        mk.add_section(BlendSection::Curvature, d, d, e, None).unwrap();
+    }
+    mk.build();
+    let r = mk.shape().unwrap();
+    assert_valid("sizes", r);
+    assert_eq!(faces(r).len(), 6 + 3 + 1);
+    assert_goes_on("sizes", r, &directions(&b), 1);
+}
+
+#[test]
+fn a_corner_with_unlike_angles_and_what_came_of_it() {
     // A six-sided prism: 120° between the walls, 90° at the top.
     let pts: Vec<(f64, f64)> = (0..6).map(|i| (PI / 3.0 * i as f64).sin_cos()).map(|(s, c)| (10.0 * c, 10.0 * s)).collect();
     let s = prism_xy(&pts, 8.0);
@@ -696,11 +793,15 @@ fn a_corner_with_unlike_angles_keeps_its_creases() {
         })
         .collect();
     assert_eq!(at.len(), 3);
-    let mk = blend_all(&s, &at, &BlendSection::Curvature, 1.0);
-    assert_valid("prism", mk.shape().unwrap());
     let mut map = IndexedMapOfShape::new();
     top_exp::map_shapes(&s, ShapeEnum::Vertex, &mut map);
-    assert!((1..=map.extent()).all(|i| mk.generated(map.find_key(i)).is_empty()));
+    // Circular sections have curvature where they touch the faces: there the creases stay.
+    for (sec, want) in [(BlendSection::Curvature, 1), (BlendSection::Elliptic, 0)] {
+        let mk = blend_all(&s, &at, &sec, 1.0);
+        assert_valid("prism", mk.shape().unwrap());
+        let n: usize = (1..=map.extent()).map(|i| mk.generated(map.find_key(i)).len()).sum();
+        assert_eq!(n, want);
+    }
     let b = block();
     let mk = blend_all(&b, &edges(&b), &BlendSection::Curvature, 1.0);
     let mut map = IndexedMapOfShape::new();
