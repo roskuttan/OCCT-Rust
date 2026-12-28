@@ -422,7 +422,9 @@ impl ShapeFixFace {
         let mut is_inner: Vec<bool> = vec![false; n];
         for i in 0..n {
             let single_f = face_fwd.as_shape().empty_copied();
-            let _ = Builder.add(&single_f, wires[i].as_shape());
+            // Counterclockwise, or the face would be all that lies outside the wire.
+            let around = if areas[i] < 0.0 { wires[i].as_shape().reversed() } else { wires[i].as_shape().clone() };
+            let _ = Builder.add(&single_f, &around);
             let Ok(sf) = Face::try_from(single_f) else {
                 continue;
             };

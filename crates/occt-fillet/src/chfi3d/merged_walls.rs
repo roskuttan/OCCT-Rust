@@ -4,7 +4,8 @@
 //!
 //! Boxes fused side by side leave their flush sides as faces of their own, with an edge between them that
 //! can end where an edge to be blended does. The blend's end then lies on two or three faces in one plane,
-//! and the corner has more edges than it has. Such faces are one face before the blend is built.
+//! and the corner has more edges than it has. An earlier blend can leave such a piece in a wall that the ball
+//! rolls on. Such faces are one face before the blend is built.
 
 use occt_brepbuilder2::modifier::Copy;
 use occt_geom::Surface;
@@ -38,7 +39,7 @@ fn flush(a: &Shape, b: &Shape) -> bool {
     n.crossed(&m).magnitude() < 1e-9 && n.dot(&m) > 0. && (d - e).abs() < 1e-7
 }
 
-/// Runs `build` on the input with the flush pieces of the walls that the edges of `specs` end at joined.
+/// Runs `build` on the input with the flush pieces of the walls that the edges of `specs` lie on or end at joined.
 pub(crate) fn with_merged_walls<S: OnSubShapes>(
     input: &Shape,
     specs: &[S],
@@ -60,12 +61,21 @@ pub(crate) fn with_merged_walls<S: OnSubShapes>(
                 [a.as_shape().clone(), b.as_shape().clone()]
             })
             .collect();
+        let rolled_on: Vec<Shape> = chosen
+            .iter()
+            .filter_map(|e| faces.seek(e.as_shape()))
+            .flatten()
+            .cloned()
+            .collect();
         let mut walls: Vec<Shape> = vec![];
         for i in 1..=faces.extent() {
             let Ok(e) = to_edge(faces.find_key(i)) else { continue };
             let (a, b) = top_exp::vertices(&e, false);
-            if ends.iter().any(|v| v.is_same(a.as_shape()) || v.is_same(b.as_shape())) {
-                walls.extend(seam_between(i).into_iter().flatten());
+            let Some(pieces) = seam_between(i) else { continue };
+            if ends.iter().any(|v| v.is_same(a.as_shape()) || v.is_same(b.as_shape()))
+                || pieces.iter().any(|f| rolled_on.iter().any(|r| r.is_same(f)))
+            {
+                walls.extend(pieces);
             }
         }
         if walls.is_empty() {
@@ -75,12 +85,24 @@ pub(crate) fn with_merged_walls<S: OnSubShapes>(
         let copier = Copy::new(input, true).map_err(|e| Error::Message(e.to_string()))?;
         let copied = |s: &Shape| copier.modified_shape(s).map_err(|e| Error::Message(e.to_string()));
         let own = copier.shape().map_err(|e| Error::Message(e.to_string()))?.clone();
-        let mut join = UnifySameDomain::from_shape(own, false, true, false);
+        let mut join = UnifySameDomain::from_shape(own, true, true, false);
         join.set_safe_input_mode(false);
         let of_walls = |s: &Shape| walls.iter().any(|w| w.is_same(s));
+        // Where a seam ended there is an edge in pieces now, which is one edge again.
+        let mut loose = IndexedMapOfShape::new();
         for i in 1..=faces.extent() {
-            if !seam_between(i).is_some_and(|f| f.iter().all(of_walls)) {
+            if seam_between(i).is_some_and(|f| f.iter().all(of_walls)) {
+                top_exp::map_shapes(faces.find_key(i), ShapeEnum::Vertex, &mut loose);
+            } else {
                 join.keep_shape(&copied(faces.find_key(i))?);
+            }
+        }
+        let mut corners = IndexedMapOfShape::new();
+        top_exp::map_shapes(input, ShapeEnum::Vertex, &mut corners);
+        for i in 1..=corners.extent() {
+            let v = corners.find_key(i);
+            if !loose.contains(v) || ends.iter().any(|e| e.is_same(v)) {
+                join.keep_shape(&copied(v)?);
             }
         }
         join.build();

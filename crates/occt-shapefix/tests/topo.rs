@@ -263,3 +263,30 @@ fn a_wire_across_the_seam_of_a_torus_is_joined() {
         assert!(gaps(&wire) < 1e-6, "{}", gaps(&wire));
     }
 }
+
+/// A face whose hole runs clockwise in its outline is as it should be, in whatever order the wires come.
+#[test]
+fn a_hole_keeps_its_way_round() {
+    use occt_brepbuilder::MakePolygon;
+    use occt_geom::{Plane, Surface};
+    use occt_gp::{Dir, Pnt};
+    let plane = std::sync::Arc::new(Surface::Plane(Plane::from_pnt_dir(Pnt::new(0., 0., 0.), Dir::DZ)));
+    let ring = |a: f64, clockwise: bool| -> Wire {
+        let mut p = [(-a, -a), (a, -a), (a, a), (-a, a)].map(|(x, y)| Pnt::new(x, y, 0.));
+        if clockwise {
+            p.reverse();
+        }
+        MakePolygon::from_points(&p, true).unwrap().wire().unwrap().clone()
+    };
+    for hole_first in [false, true] {
+        let mut wires = [ring(5., false), ring(2., true)];
+        if hole_first {
+            wires.reverse();
+        }
+        let face = occt_topo::Builder.make_face(Some(plane.clone()), 1e-7);
+        for w in &wires {
+            occt_topo::Builder.add(&face, w).unwrap();
+        }
+        assert!(!ShapeFixFace::from_face(&face).fix_orientation(), "hole first {hole_first}: turned round");
+    }
+}
