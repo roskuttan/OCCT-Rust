@@ -407,7 +407,7 @@ fills under a slide, turn or screw, data-driven: `sweep_solid(tool, &Motion, t0,
 
 - occt-check: not ported: BRepAlgoAPI_Check (needs booleans), ValidateEdge exact method (needs GeomLib_CheckCurveOnSurface), parallel mode. 13 statuses unreached by goldens. Private helpers to move: LocateExtPC (occt-extrema), ValidateEdge/PrecCurve (BRepLib), checked CurveOnSurface (occt-topo's swallows CurveOnPlane errors), dir_nc (occt-gp).
 
-- occt-extrema: ExtPC::initialized runs SearchOfTolerance once more than OCCT (11 extra D1 evaluations per free-form curve, results unchanged).
+- occt-extrema: ExtPC runs SearchOfTolerance once per free-form curve, OCCT before every projection (11 D1 evaluations each, results unchanged).
 - occt-extrema2 private copies to move: math_GlobOptMin (occt-math), dir_nc (occt-gp), CurveTool accessors (occt-extrema), GCPnts Length (merge with occt-brepbuilder2's).
 
 - occt-approx2: not ported: Approx_CurvlinFunc/CurvilinearParameter (GCPnts lives in occt-brepbuilder2, which depends on this crate: move GCPnts lower first), AppDef_Variational + smoothing forms, rest of GeomLib (Check*, CheckCurveOnSurface, Extend*, IsClosed, NormEstim, Inertia, IsPlanarSurface, Tool, Interpolate, ...), Geom(2d)Convert_ApproxCurve (layering: AdvApprox sits above occt-convert). ResolConstraint is ready to wire into occt-approx's interior constraints. 133 GeomLib SameRange records on offset 2D curves skipped.
