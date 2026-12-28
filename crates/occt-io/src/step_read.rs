@@ -22,6 +22,7 @@ use occt_gp::{elclib, elslib, precision, Ax1, Ax2, Ax2d, Ax3, Dir, Dir2d, Pnt, P
 use occt_gprop::volume_properties;
 use occt_shapeanalysis::shape_analysis::{tot_cross_2d, ShapeAnalysisSurface};
 use occt_shapeanalysis::shape_extend::WireData;
+use occt_shapeanalysis::shape_analysis::ShapeAnalysisWire;
 use occt_shapefix::ShapeFixEdge;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp::{self, Explorer};
@@ -2968,8 +2969,17 @@ fn pcurve_max_error_3d(
     let u_per = surf.is_u_periodic();
     let v_per = surf.is_v_periodic();
     let mut max_err = 0.0_f64;
-    for k in 0..=12 {
-        let t = first + (k as f64 / 12.0) * dt;
+    let mut at: Vec<f64> = (0..=12).map(|k| first + (k as f64 / 12.0) * dt).collect();
+    // A curve that runs a hair past a pole turns there between two of these points: look inside every
+    // span of its spline too.
+    let round = matches!(&**surf, Surface::Sphere(_) | Surface::Cone(_) | Surface::Revolution(_));
+    if let (true, Curve2d::BSpline(b)) = (round, &**pc) {
+        for k in b.knots().windows(2) {
+            at.extend([0.25, 0.5, 0.75].map(|x| k[0] + x * (k[1] - k[0])));
+        }
+        at.retain(|t| *t >= first && *t <= last);
+    }
+    for t in at {
         let p3 = c3d.d0(t).ok()?;
         let uv = pc.d0(t).ok()?;
         let mut u = uv.x();
@@ -3110,6 +3120,8 @@ fn project_same_parameter_pcurve(
     };
 
     const MAX_SAMPLES: usize = 513;
+    /// As near the edge as its tolerance, so that reading a shape does not coarsen it.
+    const FINE: f64 = 1e-7;
     let is_spindle_torus = matches!(
         &**surf,
         Surface::Torus(tor) if tor.major_radius() <= tor.minor_radius() + precision::confusion()
@@ -3190,9 +3202,9 @@ fn project_same_parameter_pcurve(
     let mut err = pcurve_max_error_3d(surf, c3d, &pc, first, last)?;
 
     // Adaptive error-driven refinement if the interpolated pcurve still deviates from c3d on surf.
-    if !is_spindle_torus && err > 1e-6 {
+    if !is_spindle_torus && err > FINE {
         for _ in 0..8 {
-            if params.len() >= MAX_SAMPLES || err <= 1e-6 {
+            if params.len() >= MAX_SAMPLES || err <= FINE {
                 break;
             }
             let mut next_params = Vec::with_capacity(params.len() * 2);
@@ -3213,7 +3225,7 @@ fn project_same_parameter_pcurve(
                     Some(ps.distance(&p3))
                 })()
                 .unwrap_or(0.0);
-                if span_err > 1e-6 {
+                if span_err > FINE {
                     if let Ok(pm) = c3d.d0(tm) {
                         let hint = Pnt2d::new(
                             0.5 * (uvs[i].x() + uvs[i + 1].x()),
@@ -3443,6 +3455,18 @@ fn oriented_edge_uv_endpoints(edge: &Edge, face_fwd: &Face) -> Option<(Pnt2d, Pn
 }
 
 /// Return a UV point slightly inside `edge` (at `frac` from the oriented start toward the oriented end).
+/// Whether an edge lies along the seam at `from` of a face of the period `span`, on either side of it: a plane
+/// beside the seam cuts such an edge.
+fn runs_along(edge: &Edge, face_fwd: &Face, in_u: bool, from: f64, span: f64) -> bool {
+    span > 0.0
+        && [0.0, 0.5, 1.0].iter().all(|&t| {
+            oriented_edge_uv_at(edge, face_fwd, t).is_some_and(|p| {
+                let d = (if in_u { p.x() } else { p.y() }) - from;
+                (d - (d / span).round() * span).abs() < 1e-6 * span
+            })
+        })
+}
+
 fn oriented_edge_uv_at(edge: &Edge, face_fwd: &Face, frac: f64) -> Option<Pnt2d> {
     let (pc, f, l, _) = bt::curve_on_surface(edge, face_fwd);
     let c = pc?;
@@ -3618,9 +3642,15 @@ fn build_wire_and_pcurves(
             if !has_stored {
                 let (c3d_opt, _, first, last) = bt::curve(&e_fwd);
                 if let Some(c3d) = c3d_opt {
-                    if let Some(mut pc) =
-                        try_analytic_iso_pcurve(surf, &c3d, first, last, u_closed, v_closed)
-                    {
+                    // A line along u or v may be as far off as a coarse file is, but not where the edge itself lies
+                    // on the surface and leaves that line, as a cut a hair's angle off a ball's seam does.
+                    let iso = try_analytic_iso_pcurve(surf, &c3d, first, last, u_closed, v_closed).filter(|pc| {
+                        let off = pcurve_max_error_3d(surf, &c3d, pc, first, last);
+                        off.is_none_or(|off| off <= precision::confusion())
+                            || project_same_parameter_pcurve(surf, &c3d, first, last, u_closed, v_closed)
+                                .is_none_or(|(_, err)| err > precision::confusion())
+                    });
+                    if let Some(mut pc) = iso {
                         let mid = pc.d0(0.5 * (first + last)).unwrap_or(Pnt2d::new(0.0, 0.0));
                         // Normalize strictly outside [uf, ul] using floor() (not round() at 0.5,
                         // which erroneously shifted u=0 to 2*PI — OCCT #1841 / #1861).
@@ -3752,6 +3782,11 @@ fn build_wire_and_pcurves(
             // Check continuity with neighboring non-seam edges (previous or next in the wire).
             let prev_e = &edges[(idx + n_edges - 1) % n_edges];
             let next_e = &edges[(idx + 1) % n_edges];
+            // An edge along the seam lies on either side of it by chance until the edges are chained below: it says
+            // nothing.
+            let along_seam = |o: &Edge| {
+                if shift_in_u { u_closed && runs_along(o, face_fwd, true, uf, u_span) } else { v_closed && runs_along(o, face_fwd, false, vf, v_span) }
+            };
             let desired_match_error = |c_fwd: &HCurve2d, c_rev: &HCurve2d| -> Option<f64> {
                 let c_this = if e.orientation() == Orientation::Reversed {
                     c_rev
@@ -3765,13 +3800,13 @@ fn build_wire_and_pcurves(
                 };
                 let mut err = 0.0;
                 let mut matched = false;
-                if counts.get(&prev_e.tshape_addr()).copied().unwrap_or(0) == 1 {
+                if counts.get(&prev_e.tshape_addr()).copied().unwrap_or(0) == 1 && !along_seam(prev_e) {
                     if let Some((_, prev_end)) = oriented_edge_uv_endpoints(prev_e, face_fwd) {
                         err += prev_end.distance(&this_start);
                         matched = true;
                     }
                 }
-                if counts.get(&next_e.tshape_addr()).copied().unwrap_or(0) == 1 {
+                if counts.get(&next_e.tshape_addr()).copied().unwrap_or(0) == 1 && !along_seam(next_e) {
                     if let Some((next_start, _)) = oriented_edge_uv_endpoints(next_e, face_fwd) {
                         err += this_end.distance(&next_start);
                         matched = true;
@@ -4174,6 +4209,24 @@ fn build_wire_and_pcurves(
         if sfw.fix_degenerated() {
             wire = sfw.wire();
             wire.set_closed(true);
+        }
+    }
+
+    // Where the face's boundary leaves the seam at a hair's angle, the two lie within the tolerance of each other
+    // for a while. The vertex between them reached as far when the shape was written; a file does not say so.
+    let grazes = |e: &Edge| {
+        counts.get(&e.tshape_addr()).copied().unwrap_or(0) == 1
+            && ((u_closed && runs_along(e, face_fwd, true, uf, u_span)) || (v_closed && runs_along(e, face_fwd, false, vf, v_span)))
+    };
+    if !is_plane && has_seams && edges.iter().any(grazes) {
+        let mut look = ShapeAnalysisWire::from_wire_face(&wire, face_fwd, precision::confusion());
+        for k in 1..=look.nb_edges() {
+            let v = top_exp::first_vertex(&look.wire_data().unwrap().edge(k), true);
+            let (_, _, met, _) = look.check_intersecting_adj_pts(k);
+            let far = met.iter().map(|p| p.distance(&bt::pnt(&v))).fold(0.0, f64::max);
+            if far > bt::tolerance_vertex(&v) && far < 1.0 {
+                let _ = Builder.update_vertex_tol(&v, 1.01 * far);
+            }
         }
     }
 
