@@ -2,6 +2,7 @@
 //! its solids is at distance 0, just as it is inside a bare solid.
 
 use occt_bop::Fuse;
+use occt_brepbuilder::MakeVertex;
 use occt_extrema2::brep_extrema::DistShapeShape;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_gp::Pnt;
@@ -28,5 +29,19 @@ fn a_solid_inside_a_fused_compound_is_at_distance_zero() {
         let probe = block(x, if x < 6.0 { 3.0 } else { 12.0 }, if x < 6.0 { 3.0 } else { 12.0 }, 1.0);
         assert!((distance(&union, &probe) - want).abs() < 1e-9, "x = {x}");
         assert!((distance(&probe, &union) - want).abs() < 1e-9, "x = {x}, other way round");
+    }
+}
+
+/// However little a point lies inside, its distance to the solid is 0, and outside it is what it is.
+#[test]
+fn a_point_just_under_a_face() {
+    let s = block(0.0, 0.0, 0.0, 10.0);
+    for depth in [1e-2, 1e-3, 5e-4, 1e-5, 1e-6, -1e-6, -1e-3] {
+        let p = MakeVertex::new(&Pnt::new(4.0, 7.0, depth)).into_shape();
+        let want = f64::max(-depth, 0.0);
+        for (a, b) in [(&p, &s), (&s, &p)] {
+            let got = distance(a, b);
+            assert!((got - want).abs() < 1e-12, "{depth} deep: {got}");
+        }
     }
 }

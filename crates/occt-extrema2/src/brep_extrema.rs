@@ -1223,6 +1223,10 @@ struct TaskSol {
     dist: f64,
 }
 
+/// How far inside a solid a vertex lies before the distance to it is 0. OCCT takes 0.001, and gives a vertex
+/// less deep than that its distance to the nearest face.
+const DEEP_ENOUGH: f64 = 1e-7;
+
 /// BRepExtrema_DistShapeShape: the minimum distance between two shapes and the solution pairs. Run
 /// single-threaded (OCCT's default, SetMultiThread(false)) over OCCT's task split for `nb_threads` threads.
 pub struct DistShapeShape {
@@ -1282,7 +1286,7 @@ impl Default for DistShapeShape {
             bf1: vec![],
             bf2: vec![],
             nb_threads: 1,
-            solid_tol: 0.001,
+            solid_tol: DEEP_ENOUGH,
         }
     }
 }
@@ -1369,8 +1373,7 @@ impl DistShapeShape {
         Ok(d)
     }
     /// Distance between two shapes using a custom tolerance for the solid-containment check
-    /// (defaults to OCCT's `0.001` in [`Self::new`]; pass `precision::confusion()` for exact
-    /// solid-to-solid distance when gaps may be smaller than `1e-3`).
+    /// ([`Self::new`] takes `1e-7`; OCCT's own is `0.001`).
     pub fn with_solid_tolerance(
         s1: &Shape,
         s2: &Shape,

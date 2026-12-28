@@ -135,11 +135,14 @@ fn extrema2_dss() {
                     let (nt, fl, al, defl) = (id[0] as usize, id[1] as usize, id[2] as usize, id[3] != 0);
                     let mut d: Option<DistShapeShape> = None;
                     r.q(|o| {
-                        let x = if defl {
+                        let mut x = if defl {
                             DistShapeShape::with_deflection(&s1, &s2, 1e-3, FLAGS[fl], ALGOS[al], nt)?
                         } else {
                             DistShapeShape::new(&s1, &s2, FLAGS[fl], ALGOS[al], nt)?
                         };
+                        // As deep inside a solid as OCCT wants a vertex; ours is finer.
+                        x.set_solid_tolerance(0.001);
+                        x.perform()?;
                         let dd = d.insert(x);
                         o.extend([b(dd.is_done()), b(dd.inner_solution()), dd.nb_solution() as f64]);
                         if !dd.is_done() {
