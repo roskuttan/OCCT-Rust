@@ -351,7 +351,7 @@ fn offsets() {
         same(&format!("{n} grown, sharp"), &s, analytic, |s, _| offset(s, 0.5, JoinType::Intersection));
         same(&format!("{n} grown, rounded"), &s, n != "slab", |s, _| offset(s, 0.5, JoinType::Arc));
         same(&format!("{n} shrunk"), &s, analytic, |s, _| offset(s, -0.5, JoinType::Intersection));
-        same(&format!("{n} hollowed"), &s, analytic, |s, at| shell(s, face_at(s, at.pnt(top))?));
+        same(&format!("{n} hollowed"), &s, analytic || n == "slab", |s, at| shell(s, face_at(s, at.pnt(top))?));
     }
 }
 
