@@ -250,11 +250,22 @@ impl AlgoTools2D {
                 if clf.perform(f, &Pnt2d::new(u, v), delta, false, delta).is_ok()
                     && clf.state() == State::Out
                 {
-                    du += if u > (umin + delta + u_period) {
-                        -u_period
-                    } else {
-                        u_period
-                    };
+                    // Departure from OCCT, which looks one period away only: the land of a thread goes round
+                    // its cylinder many times on one face. The turn is the one whose point is on the face.
+                    let turns = ((umax - umin) / u_period).ceil() as i32 + 1;
+                    let mut found = None;
+                    for k in (1..=turns).flat_map(|k| [k, -k]) {
+                        let u = u + k as f64 * u_period;
+                        if u >= umin - delta
+                            && u <= umax + delta
+                            && clf.perform(f, &Pnt2d::new(u, v), delta, false, delta).is_ok()
+                            && clf.state() != State::Out
+                        {
+                            found = Some(k as f64 * u_period);
+                            break;
+                        }
+                    }
+                    du += found.unwrap_or(if u > (umin + delta + u_period) { -u_period } else { u_period });
                 }
             }
         }
