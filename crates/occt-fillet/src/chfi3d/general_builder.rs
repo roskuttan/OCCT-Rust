@@ -3117,8 +3117,16 @@ fn try_build_bowed_curved_rim_riding_tool(
     Ok(Some((tool, bfs)))
 }
 
+/// Where the back of a concave tool ends inside the wall, `margin` behind the contact `t` and `lean`
+/// back towards the edge. Straight in, a single straight tool would run along the contact line of an
+/// equally wide earlier round that ends there, a hair under its surface.
+fn into_wall(t: (f64, f64), n: (f64, f64), w: (f64, f64), lean: f64, margin: f64) -> (f64, f64) {
+    sub2(sub2(t, scale2(n, margin)), scale2(w, lean))
+}
+
 /// Returns `(face, blend_edge)` where `blend_edge` is the arc/chamfer edge whose swept/revolved
-/// face is the generated fillet/chamfer surface.
+/// face is the generated fillet/chamfer surface. `leaning`: see [`into_wall`]; tools sewn from
+/// several profiles must not lean, their backs have to meet.
 fn build_profile_face(
     pos: &Ax3,
     corner_uv: (f64, f64),
@@ -3130,6 +3138,7 @@ fn build_profile_face(
     d2: f64,
     margin: f64,
     chord_ext: f64,
+    leaning: bool,
 ) -> Result<(Face, Edge)> {
     let origin = *pos.location();
     let x_vec = Vec3::from_dir(pos.x_direction());
@@ -3159,6 +3168,7 @@ fn build_profile_face(
         )
     };
     let b_out = normalize2(add2(n1, n2))?;
+    let lean = |setback: f64| if leaning { margin.min(0.25 * setback) } else { 0.0 };
 
     let surf = Arc::new(Surface::Plane(Plane::from_pln(&Pln::new(*pos))));
     let bb = BRepBuilder;
@@ -3178,9 +3188,9 @@ fn build_profile_face(
             let m = sub2(c, scale2(b_in, r));
             (p1, p_c, p2, c, m)
         } else {
-            let p1 = sub2(t1, scale2(n1, margin));
+            let p1 = into_wall(t1, n1, w1, lean(t), margin);
             let p_c = sub2(corner_uv, scale2(b_out, margin / sin_h));
-            let p2 = sub2(t2, scale2(n2, margin));
+            let p2 = into_wall(t2, n2, w2, lean(t), margin);
             let c = add2(corner_uv, scale2(b_out, r / sin_h));
             let m = sub2(c, scale2(b_out, r));
             (p1, p_c, p2, c, m)
@@ -3228,9 +3238,12 @@ fn build_profile_face(
         let t1 = add2(corner_uv, scale2(w1, r_or_d1));
         let t2 = add2(corner_uv, scale2(w2, d2));
         let s_m = if is_convex { margin } else { -margin };
-        let p1 = add2(t1, scale2(n1, s_m));
+        let (p1, p2) = if is_convex {
+            (add2(t1, scale2(n1, s_m)), add2(t2, scale2(n2, s_m)))
+        } else {
+            (into_wall(t1, n1, w1, lean(r_or_d1), margin), into_wall(t2, n2, w2, lean(d2), margin))
+        };
         let p_corner = add2(corner_uv, scale2(b_out, s_m / sin_h));
-        let p2 = add2(t2, scale2(n2, s_m));
 
         let area = polygon_signed_area(&[t1, p1, p_corner, p2, t2]);
         let poly_pts = if area >= 0.0 {
@@ -4876,6 +4889,25 @@ enum ConcaveEndClip {
     },
 }
 
+/// Whether another edge of the call carries this one on past `end`, in a line and between faces that
+/// lie the same way: the tool there takes over, and running past `end` would cut into what bounds it.
+fn goes_on_straight(all: &[PreparedSpec], idx: usize, end: &Pnt) -> bool {
+    let PreparedGeom::PlanarPlanar { u_e, n1, n2, is_convex, .. } = &all[idx].geom else {
+        return false;
+    };
+    let same = |a: &Vec3, b: &Vec3| a.dot(b) > 1.0 - 1e-9;
+    all.iter().enumerate().any(|(j, o)| {
+        let PreparedGeom::PlanarPlanar { p0, p1, u_e: ou, n1: on1, n2: on2, is_convex: oc, .. } = &o.geom else {
+            return false;
+        };
+        j != idx
+            && oc == is_convex
+            && (p0.distance(end) < 1e-6 || p1.distance(end) < 1e-6)
+            && Vec3::from_dir(u_e).dot(&Vec3::from_dir(ou)).abs() > 1.0 - 1e-9
+            && ((same(n1, on1) && same(n2, on2)) || (same(n1, on2) && same(n2, on1)))
+    })
+}
+
 /// `convex_blind_end_clip` mitres two rounds that meet. Where the ball is to roll round that corner
 /// (`CornerStyle::Ball`) there is no builder for it here, so say so rather than hand over the mitre.
 fn refuse_rolled_corner(all: &[PreparedSpec], idx: usize, end: &Pnt, clip: &Option<ConcaveEndClip>) -> Result<()> {
@@ -5966,6 +5998,20 @@ fn build_step_tool(
                 }
             }
 
+            // The triangle an earlier chamfer leaves where it ends is as high as that chamfer only at
+            // its end, so a face that still holds the contact there is wide enough too.
+            if const_op && !*is_convex {
+                for at in [1e-6 * len, (1.0 - 1e-6) * len] {
+                    let anc = p0.translated(&ue_v.scaled(at));
+                    for (ok, w, n, d) in [(&mut t1_ok, &w1, n1, d1), (&mut t2_ok, &w2, n2, d2)] {
+                        let p_t = anc
+                            .translated(&w.scaled(d * (1.0 - 1e-5)))
+                            .translated(&n.scaled(-tiny_in));
+                        *ok = *ok || matches!(classify_pnt(clf, &p_t), State::In | State::On);
+                    }
+                }
+            }
+
             let section_net = section_net_for(&spec.op, f1_fp, f2_fp, theta)?;
 
             // Detect rolling over a smooth tangent edge on F1 or F2 onto an earlier parallel
@@ -6263,7 +6309,7 @@ fn build_step_tool(
                 refuse_rolled_corner(all_prepared, spec_idx, p1, &c1)?;
                 let e0 = if c0.is_some() {
                     req_ext_for(&c0, &ue_v.reversed())
-                } else if cyl0.is_some() {
+                } else if cyl0.is_some() || goes_on_straight(all_prepared, spec_idx, p0) {
                     0.0
                 } else {
                     safe_convex_end_extension(clf, p0, &ue_v.reversed(), &b_in, setback, *len).max(
@@ -6284,7 +6330,7 @@ fn build_step_tool(
                 };
                 let e1 = if c1.is_some() {
                     req_ext_for(&c1, &ue_v)
-                } else if cyl1.is_some() {
+                } else if cyl1.is_some() || goes_on_straight(all_prepared, spec_idx, p1) {
                     0.0
                 } else {
                     safe_convex_end_extension(clf, p1, &ue_v, &b_in, setback, *len).max(
@@ -6529,6 +6575,7 @@ fn build_step_tool(
                         d2,
                         margin,
                         chord_ext,
+                        true,
                     )?,
                 }
             };
@@ -7632,6 +7679,7 @@ fn build_step_tool(
                         d2,
                         margin,
                         chord_ext,
+                        false,
                     )?,
                 }
             };
@@ -9565,6 +9613,7 @@ fn build_tangent_chain_tool(
                         seg_d_wall,
                         margin,
                         chord_ext,
+                        false,
                     )?;
                     let sweep_vec = ue_v.scaled(*len + ext0 + ext1);
                     let mut prism = MakePrism::new(face.as_shape(), &sweep_vec, true, true)
@@ -9661,6 +9710,7 @@ fn build_tangent_chain_tool(
                         seg_d_wall,
                         margin,
                         chord_ext,
+                        false,
                     )?;
                     let ax1 = Ax1::new(*center, *z_dir);
                     let revol = MakeRevol::new(face.as_shape(), &ax1, (ang1 - ang0).min(2.0 * PI - 1e-4), true)
@@ -9859,6 +9909,7 @@ fn build_tangent_chain_tool(
                         seg_d_wall,
                         margin,
                         chord_ext,
+                        false,
                     )?
                 };
 
@@ -9991,6 +10042,7 @@ fn build_tangent_chain_tool(
                         seg_d_wall,
                         margin,
                         chord_ext,
+                        false,
                     )?
                 };
 

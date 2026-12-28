@@ -6,10 +6,12 @@
 //! of the body that would fill the room. So each skin with a chosen edge is blended as a body of its own, a
 //! room's turned inside out, and the body is put together from its skins again.
 
+use occt_classify::brep_class3d::SolidClassifier;
 use occt_extrema2::brep_extrema::DistShapeShape;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_topo::{Builder as BRepBuilder, Edge, Explorer, IndexedMapOfShape, Shape, ShapeEnum};
-use occt_topo::top_exp;
+use occt_topo::brep::tool as brep_tool;
+use occt_topo::{top_exp, topods, State};
 
 use crate::chfi3d::solid_builder::{shape_volume, FilletHistory, OnSubShapes};
 use crate::error::{Error, Result};
@@ -43,6 +45,11 @@ pub(crate) fn skin_by_skin<S: OnSubShapes>(
 ) -> Result<(Shape, FilletHistory)> {
     let bb = BRepBuilder;
     let mut history = FilletHistory::default();
+    let body = |skin: &Shape| -> Result<Shape> {
+        let solid = bb.make_solid();
+        bb.add(solid.as_shape(), skin)?;
+        Ok(solid.as_shape().clone())
+    };
     let mut left = specs.len();
     let mut skins: Vec<(Shape, bool)> = vec![];
     for skin in shells(input) {
@@ -54,11 +61,6 @@ pub(crate) fn skin_by_skin<S: OnSubShapes>(
             continue;
         }
         left -= chosen.len();
-        let body = |skin: &Shape| -> Result<Shape> {
-            let solid = bb.make_solid();
-            bb.add(solid.as_shape(), skin)?;
-            Ok(solid.as_shape().clone())
-        };
         let mut solid = body(&skin)?;
         let turned = shape_volume(&solid) < 0.;
         if turned {
@@ -89,6 +91,35 @@ pub(crate) fn skin_by_skin<S: OnSubShapes>(
                 }
             }
         }
+    }
+    // A blend may take away all the material around a room, and the room with it.
+    let outside = skins
+        .iter()
+        .filter(|(_, changed)| *changed)
+        .map(|(skin, _)| body(skin))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .find(|solid| shape_volume(solid) > 0.);
+    if let Some(outside) = outside {
+        let mut within = SolidClassifier::new(&outside).map_err(|e| Error::Message(e.to_string()))?;
+        let mut kept = vec![];
+        for (skin, changed) in skins {
+            if shape_volume(&body(&skin)?) < 0. {
+                let corner = Explorer::find(&skin, ShapeEnum::Vertex);
+                let corner = topods::vertex(corner.current()).map_err(|e| Error::Message(e.to_string()))?;
+                within.perform(&brep_tool::pnt(&corner), 1e-7).map_err(|e| Error::Message(e.to_string()))?;
+                if within.state() == State::Out {
+                    let mut faces = Explorer::find(&skin, ShapeEnum::Face);
+                    while faces.more() {
+                        history.record_deleted(faces.current());
+                        faces.next();
+                    }
+                    continue;
+                }
+            }
+            kept.push((skin, changed));
+        }
+        skins = kept;
     }
     let solid = bb.make_solid();
     for (skin, _) in &skins {

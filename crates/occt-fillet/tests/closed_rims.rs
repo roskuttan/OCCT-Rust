@@ -234,6 +234,21 @@ fn a_round_that_opens_a_room() {
     let gone = whole - volume("round", &on(r).unwrap());
     assert!((gone - 10. * r * r * (1. - PI / 4.)).abs() < 1e-9, "{gone}");
     assert!(on(3.).is_none(), "the round runs through the room");
+
+    // A room that lies whole in what the blend takes away goes with it.
+    let s = Cut::new(block([0., 0., 0.], [10., 10., 10.]), block([0.2, 3., 0.2], [0.5, 7., 0.6])).shape().clone();
+    let rim = edges(&s, |e| {
+        let m = middle(e);
+        m.x().abs() < 1e-9 && m.z().abs() < 1e-9
+    });
+    let r = 5.;
+    let mut mk = MakeFillet::new(s.clone());
+    mk.add_radius(r, &rim[0]);
+    mk.build();
+    let got = volume("round", mk.shape().unwrap());
+    assert!((got - 1000. + 10. * r * r * (1. - PI / 4.)).abs() < 1e-9, "{got}");
+    let got = volume("chamfer", &chamfer(&s, r, &rim).unwrap());
+    assert!((got - 1000. + 10. * r * r / 2.).abs() < 1e-9, "{got}");
 }
 
 /// Every edge of a prism with two sharp upright edges rounded, up to a ball that hardly has room between them:
