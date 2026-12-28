@@ -554,3 +554,31 @@ fn tangent_tori_all_around() {
         known = None;
     }
 }
+/// As `tangent_tori_all_around`, at exactly 180 degrees, where the seam of the plunge's floor and tori runs
+/// through the touch, and beside it down to 1e-7.
+#[test]
+fn tangent_tori_beside_the_plunges_seam() {
+    let (r, c) = (8.0, 2.0);
+    for rr in [21.0, 24.97] {
+        for d in [0.0, 1.0e-5, 1.0e-4, 1.0e-3, 1.0e-2] {
+            let x0 = rr - 2.0 * (r - c) + d;
+            // Where they only just touch, the section is the least sure.
+            let sure = if d == 0.0 { 1.0e-7 } else { 5.0e-8 };
+            let mut known = None;
+            for off in [0.0, 1.0e-7, -1.0e-7, 1.0e-5, -1.0e-5, 1.0e-3, -1.0e-3, 1.0e-2, -1.0e-2] {
+                let at = std::f64::consts::PI + off;
+                let blank = MakeOneAxis::cylinder(50.0, 45.0).solid().unwrap().as_shape().clone();
+                let block = Cut::new(blank, groove(r, c, rr, 41.0)).shape().clone();
+                let vb = volume(&block);
+                let tool = plunge(r, c, x0 * at.cos(), x0 * at.sin(), 41.0);
+                let both = Common::new(block.clone(), tool.clone()).shape().clone();
+                let rest = Cut::new(block, tool).shape().clone();
+                assert!(is_valid(&both) && is_valid(&rest), "{rr}, {d} in, {off} beside: not valid");
+                let (vc, vr) = (volume(&both), volume(&rest));
+                let want = *known.get_or_insert(vc);
+                assert!((vc - want).abs() <= sure * want, "{rr}, {d} in, {off} beside: {vc}, not {want}");
+                assert!((vc + vr - vb).abs() <= 1.0e-8 * vb, "{rr}, {d} in, {off} beside: {vc} + {vr} != {vb}");
+            }
+        }
+    }
+}
