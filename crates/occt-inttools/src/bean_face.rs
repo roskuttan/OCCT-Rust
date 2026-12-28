@@ -77,7 +77,7 @@ fn gap_round_axis(circ: &Circ, sa: &SurfaceAdaptor) -> Result<Option<f64>> {
         }
         SurfaceType::Cone => {
             let cone = sa.cone()?;
-            let (radius, (sin, cos)) = (cone.ref_radius(), cone.semi_angle().sin_cos());
+            let (radius, (sin, cos)) = (cone.ref_radius(), occt_libm::sin_cos(cone.semi_angle()));
             (*cone.axis(), Box::new(move |rho, z| (rho - radius) * cos - z * sin))
         }
         _ => return Ok(None),

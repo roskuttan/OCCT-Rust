@@ -361,7 +361,7 @@ impl Piece {
         let (t0, dt) = (a.1.atan2(a.0), cross(a, b).atan2(dot2(a, b)));
         // The integral of (c + r cos t)² r cos t dt.
         let f = |t: f64| {
-            let (s, k) = t.sin_cos();
+            let (s, k) = occt_libm::sin_cos(t);
             r * (c.0 * c.0 * s + 2.0 * c.0 * r * (t + s * k) / 2.0 + r * r * (s - s * s * s / 3.0))
         };
         f(t0 + dt) - f(t0)

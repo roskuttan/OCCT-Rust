@@ -406,9 +406,9 @@ impl RangeSplitter {
             let mut dv_step = arc_step;
             // Average cos(v) over [range_v.0, range_v.1]: (sin(v1) - sin(v0)) / diff_v.
             let avg_cos = if diff_v > 1e-9 {
-                ((self.range_v.1.sin() - self.range_v.0.sin()).abs() / diff_v).clamp(0.1, 1.0)
+                ((occt_libm::sin(self.range_v.1) - occt_libm::sin(self.range_v.0)).abs() / diff_v).clamp(0.1, 1.0)
             } else {
-                self.range_v.0.cos().abs().clamp(0.1, 1.0)
+                occt_libm::cos(self.range_v.0).abs().clamp(0.1, 1.0)
             };
             let est_nodes = (diff_u * diff_v * avg_cos) / (dv_step * dv_step);
             if est_nodes > MAX_LARGE_SPHERE_NODES {
@@ -422,7 +422,7 @@ impl RangeSplitter {
             let mut nodes = Vec::new();
             let mut pas_v = self.range_v.0 + dv;
             while pas_v < v_max {
-                let cos_v = pas_v.cos().abs().max(0.05);
+                let cos_v = occt_libm::cos(pas_v).abs().max(0.05);
                 let du_target = (dv_step / cos_v).min(diff_u * 0.25);
                 let nb_u = ((diff_u / du_target) as i32).max(1);
                 let du = diff_u / (nb_u + 1) as f64;

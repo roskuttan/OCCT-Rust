@@ -10633,7 +10633,7 @@ pub(crate) fn build_axisym_hybrid_rim_riding_tool(
     let dr_cone = r_be - r_qs;
     let dz_cone = z_m - z_qs;
     let cone_ang = (dr_cone / dz_cone).atan();
-    let v_be_cone = dz_cone / cone_ang.cos();
+    let v_be_cone = dz_cone / occt_libm::cos(cone_ang);
     let cone_ax3 = Ax3::new(center.translated(&z_v.scaled(z_qs)), *z_dir, *x_dir)?;
     let cone_surf = Arc::new(Surface::Cone(ConicalSurface::new(cone_ax3, cone_ang, r_qs)?));
 
@@ -10739,8 +10739,8 @@ pub(crate) fn build_axisym_hybrid_rim_riding_tool(
         let e_be_p = make_curve_edge(c3_be.clone(), &v_be_j[ja], &v_be_j[jb], phi0, phi1)?;
         let e_bk_p = make_curve_edge(c3_bk.clone(), &v_bk_j[ja], &v_bk_j[jb], phi0, phi1)?;
 
-        let rh0 = x_v.scaled(phi0.cos()).added(&y_v.scaled(phi0.sin()));
-        let rh1 = x_v.scaled(phi1.cos()).added(&y_v.scaled(phi1.sin()));
+        let rh0 = x_v.scaled(occt_libm::cos(phi0)).added(&y_v.scaled(occt_libm::sin(phi0)));
+        let rh1 = x_v.scaled(occt_libm::cos(phi1)).added(&y_v.scaled(occt_libm::sin(phi1)));
         let pc_arc_a =
             torus_meridian_pcurve(&c_arc_j[ja], &c_torus, &rh0, &z_v, r_keep, phi0, v_pk, v_qs)?;
         let pc_arc_b =
@@ -10811,15 +10811,15 @@ pub(crate) fn build_axisym_hybrid_rim_riding_tool(
             &bb,
             &e_be_bk_j[ja],
             &f_bk2_raw,
-            Pnt2d::new(r_be * phi0.cos(), r_be * phi0.sin()),
-            Pnt2d::new(r_keep * phi0.cos(), r_keep * phi0.sin()),
+            Pnt2d::new(r_be * occt_libm::cos(phi0), r_be * occt_libm::sin(phi0)),
+            Pnt2d::new(r_keep * occt_libm::cos(phi0), r_keep * occt_libm::sin(phi0)),
         )?;
         attach_uv_line_pcurve(
             &bb,
             &e_be_bk_j[jb],
             &f_bk2_raw,
-            Pnt2d::new(r_be * phi1.cos(), r_be * phi1.sin()),
-            Pnt2d::new(r_keep * phi1.cos(), r_keep * phi1.sin()),
+            Pnt2d::new(r_be * occt_libm::cos(phi1), r_be * occt_libm::sin(phi1)),
+            Pnt2d::new(r_keep * occt_libm::cos(phi1), r_keep * occt_libm::sin(phi1)),
         )?;
         let f_bk2_p = if r_keep > r_be {
             to_face(&f_bk2_raw.as_shape().reversed())?

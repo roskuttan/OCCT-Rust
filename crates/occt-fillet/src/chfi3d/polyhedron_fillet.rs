@@ -970,7 +970,7 @@ fn try_build_type_a_nonconvex_drafted_polyhedron(
         let mut c_mid = Pnt::new(0.0, 0.0, 0.0);
         for i in 0..=n_spans {
             let theta = beta * (i as f64 / n_spans as f64);
-            let u = e_x.scaled(theta.cos()).added(&e_y.scaled(theta.sin()));
+            let u = e_x.scaled(occt_libm::cos(theta)).added(&e_y.scaled(occt_libm::sin(theta)));
             let s = -rc * u.dot(&n_cap) / denom;
             let c = o_int.translated(&u.scaled(rc)).translated(&a_k.scaled(s));
             let p_cap = c.translated(&n_cap.scaled(r));

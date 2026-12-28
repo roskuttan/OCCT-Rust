@@ -785,7 +785,7 @@ fn canonize_conic_curve(c: &Curve) -> Option<Curve> {
     let e2_sq = e2.square_magnitude();
     let e12 = e1.dot(&e2);
     let phi = 0.5 * (2.0 * e12).atan2(e1_sq - e2_sq);
-    let (sp, cp) = phi.sin_cos();
+    let (sp, cp) = occt_libm::sin_cos(phi);
     let mut a_vec = e1.multiplied(cp).added(&e2.multiplied(sp));
     let mut b_vec = e1.multiplied(-sp).added(&e2.multiplied(cp));
     let mut major_r = a_vec.magnitude();

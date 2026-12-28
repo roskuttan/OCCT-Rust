@@ -1148,7 +1148,7 @@ fn detect_axisym_earlier_round(
     let c_sign = if is_convex { -1.0 } else { 1.0 };
     let c_new_rz = sub2(add2(corner_rz, scale2(w_s_rz, d_s)), scale2(n_s_rz, r));
     let pnt_rz = |ang: f64, rz: (f64, f64)| -> Pnt {
-        let rh = x_v.scaled(ang.cos()).added(&y_v.scaled(ang.sin()));
+        let rh = x_v.scaled(occt_libm::cos(ang)).added(&y_v.scaled(occt_libm::sin(ang)));
         center.translated(&rh.scaled(rz.0)).translated(&z_v.scaled(rz.1))
     };
 
@@ -1339,7 +1339,7 @@ fn try_build_planar_oblique_cyl_roll_tool(
     let ue_v = Vec3::from_dir(u_e);
     let ndot = n1.dot(n2).clamp(-1.0 + 1e-9, 1.0 - 1e-9);
     let theta = PI - ndot.acos();
-    let sin_h = (0.5 * theta).sin();
+    let sin_h = occt_libm::sin(0.5 * theta);
     if sin_h < 1e-6 {
         return Ok(None);
     }
@@ -2705,7 +2705,7 @@ fn try_build_axisym_curved_rim_riding_tool(
         }
         0.5 * (end_0 + start_1)
     };
-    let rh_chk = x_v.scaled(mid_gap_phi.cos()).added(&y_v.scaled(mid_gap_phi.sin()));
+    let rh_chk = x_v.scaled(occt_libm::cos(mid_gap_phi)).added(&y_v.scaled(occt_libm::sin(mid_gap_phi)));
     let n_w_chk = rh_chk.scaled(n_r_sign);
     let e_chk = center.translated(&rh_chk.scaled(radius));
     for _ in 0..8 {
@@ -2725,7 +2725,7 @@ fn try_build_axisym_curved_rim_riding_tool(
     }
 
     let make_plain_station = |phi: f64| -> RimRideStation {
-        let rh = x_v.scaled(phi.cos()).added(&y_v.scaled(phi.sin()));
+        let rh = x_v.scaled(occt_libm::cos(phi)).added(&y_v.scaled(occt_libm::sin(phi)));
         let n_w = rh.scaled(n_r_sign);
         let e_pt = center.translated(&rh.scaled(radius));
         let p_keep = e_pt.translated(&rh.scaled(w_k_r * d1));
@@ -2761,7 +2761,7 @@ fn try_build_axisym_curved_rim_riding_tool(
                 return Ok(None);
             };
             let phi_m = phi_of(&q);
-            let rh_m = x_v.scaled(phi_m.cos()).added(&y_v.scaled(phi_m.sin()));
+            let rh_m = x_v.scaled(occt_libm::cos(phi_m)).added(&y_v.scaled(occt_libm::sin(phi_m)));
             let e_m = center.translated(&rh_m.scaled(radius));
             let b_keep = p_keep.translated(&n_k.scaled(s_in * m));
             let b_e = e_m
@@ -2794,7 +2794,7 @@ fn try_build_axisym_curved_rim_riding_tool(
     let z_c = c_sign * n_k_z * r;
     let v_pk = (-c_sign * n_k_z).atan2(0.0);
     let v_qs_cand = v_pk + std::f64::consts::FRAC_PI_2;
-    let v_qs = if (v_qs_cand.cos() - (-w_k_r)).abs() < 0.5 {
+    let v_qs = if (occt_libm::cos(v_qs_cand) - (-w_k_r)).abs() < 0.5 {
         v_qs_cand
     } else {
         v_pk - std::f64::consts::FRAC_PI_2
@@ -10836,7 +10836,7 @@ fn try_apply_crease_terminal_sphere_fillets(
         let u_up = Vec3::from_points(&p_far, &p_junc).normalized()?;
         let ndot = n1.dot(&n2).clamp(-1.0 + 1e-9, 1.0 - 1e-9);
         let theta = PI - ndot.acos();
-        let sin_h = (0.5 * theta).sin();
+        let sin_h = occt_libm::sin(0.5 * theta);
         if sin_h < 1e-4 {
             break;
         }

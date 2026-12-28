@@ -3652,8 +3652,8 @@ fn try_plane_sphere_open_chamfer(
     }
     let z1 = h;
     let r1 = rho - d_pl;
-    let z2 = r_sph * theta_2.cos();
-    let r2 = r_sph * theta_2.sin();
+    let z2 = r_sph * occt_libm::cos(theta_2);
+    let r2 = r_sph * occt_libm::sin(theta_2);
 
     // Verify convex rim: midpoint of (P1, P2) at `pm`'s meridian must be INSIDE solid!
     let pt_check = o_s
@@ -3773,7 +3773,7 @@ fn reparam_sphere_face_in_solid(
     let mut best_clear = -1.0f64;
     for k in 0..24 {
         let ang = PI * (k as f64 / 24.0);
-        let zc = b1.scaled(ang.cos()).added(&b2.scaled(ang.sin()));
+        let zc = b1.scaled(occt_libm::cos(ang)).added(&b2.scaled(occt_libm::sin(ang)));
         let yc = zc.crossed(&best_x);
         let mut min_c = f64::INFINITY;
         for u in &unit_pts {
@@ -3952,7 +3952,7 @@ fn build_plane_sphere_cone_chamfer(
     let phi_start = ang_a - pad;
     let sweep = (span + 2.0 * pad).min(TAU - 0.05);
 
-    let r_dir = ex.scaled(phi_start.cos()).added(&ey.scaled(phi_start.sin()));
+    let r_dir = ex.scaled(occt_libm::cos(phi_start)).added(&ey.scaled(occt_libm::sin(phi_start)));
     let n_merid = axis.crossed(&r_dir).normalized()?;
     let pt_zr = |z: f64, r: f64| -> Pnt { o_s.translated(&axis.scaled(z)).translated(&r_dir.scaled(r)) };
 
@@ -3961,7 +3961,7 @@ fn build_plane_sphere_cone_chamfer(
     let ext = (r_sph * 0.2).max(1.0);
     let q1 = pt_zr(p1_zr.0, p1_zr.1);
     let q2 = pt_zr(p2_zr.0, p2_zr.1);
-    let b2 = pt_zr((r_sph + ext) * theta_2.cos(), (r_sph + ext) * theta_2.sin());
+    let b2 = pt_zr((r_sph + ext) * occt_libm::cos(theta_2), (r_sph + ext) * occt_libm::sin(theta_2));
     let b0 = pt_zr(h + ext, rho + ext);
     let b1 = pt_zr(h + ext, p1_zr.1);
 
@@ -5103,8 +5103,8 @@ fn solve_exact_chord_any_surface(
             }
             let alpha = 2.0 * (dist / (2.0 * r_c)).asin();
             Ok(c_c
-                .translated(&u_rad.scaled(r_c * alpha.cos()))
-                .translated(&u_tan.scaled(r_c * alpha.sin())))
+                .translated(&u_rad.scaled(r_c * occt_libm::cos(alpha)))
+                .translated(&u_tan.scaled(r_c * occt_libm::sin(alpha))))
         }
         Surface::Cylinder(cyl) => {
             // Plane ∩ Cylinder ∩ Sphere(e_pt, dist):
@@ -5125,16 +5125,16 @@ fn solve_exact_chord_any_surface(
             let e_phi = ax.crossed(&e_rad).normalized()?;
 
             let pt_at_beta = |beta: f64| -> Option<(Pnt, f64)> {
-                let chord_xy = dist * beta.cos();
+                let chord_xy = dist * occt_libm::cos(beta);
                 let ratio = chord_xy / (2.0 * r);
                 if ratio.abs() > 1.0 - 1e-15 {
                     return None;
                 }
                 let d_phi = 2.0 * ratio.asin();
-                let dz = dist * beta.sin();
+                let dz = dist * occt_libm::sin(beta);
                 let delta_r = e_rad
-                    .scaled(r * (d_phi.cos() - 1.0))
-                    .added(&e_phi.scaled(r * d_phi.sin()));
+                    .scaled(r * (occt_libm::cos(d_phi) - 1.0))
+                    .added(&e_phi.scaled(r * occt_libm::sin(d_phi)));
                 let g = dz * nz + delta_r.dot(&n_perp);
                 let q = e_pt.translated(&delta_r).translated(&ax.scaled(dz));
                 Some((q, g))
@@ -7630,7 +7630,7 @@ fn build_closed_loop_direct_blend(
                 let b2 = xc.crossed(&b1).normalized()?;
                 for k in 0..16 {
                     let ang = PI * (k as f64 / 16.0);
-                    let zc = b1.scaled(ang.cos()).added(&b2.scaled(ang.sin()));
+                    let zc = b1.scaled(occt_libm::cos(ang)).added(&b2.scaled(occt_libm::sin(ang)));
                     let yc = zc.crossed(xc);
                     let mut min_c = f64::INFINITY;
                     for u in &unit_pts {
@@ -7846,8 +7846,8 @@ fn build_closed_loop_direct_blend(
             let p00 = hs_tor.d0(0.0, v_seam)?;
             let v00 = MakeVertex::new(&p00);
             // Major seam circle at v = v_seam (u in [0, 2pi])
-            let c_v0_center = o.translated(&z_v.scaled(r_min * v_seam.sin()));
-            let r_v0 = r_maj + r_min * v_seam.cos();
+            let c_v0_center = o.translated(&z_v.scaled(r_min * occt_libm::sin(v_seam)));
+            let r_v0 = r_maj + r_min * occt_libm::cos(v_seam);
             let c_v0 = Arc::new(Curve::Circle(Circle::from_circ(&Circ::new(
                 Ax2::new(c_v0_center, z_dir, x_dir)?,
                 r_v0,
