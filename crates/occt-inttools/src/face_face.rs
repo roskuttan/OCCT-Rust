@@ -3980,6 +3980,7 @@ fn snap_tangent_wline_endpoints(
 
     const SIN_TANG_LIMIT: f64 = 0.05;
     let mut cands: Vec<Cand> = Vec::new();
+    let geom = SnapGeom::new(hs1, hs2, tol_arc);
 
     for (li, line) in lines.iter().enumerate() {
         let PatchLine::W(wl) = line else {
@@ -4007,6 +4008,10 @@ fn snap_tangent_wline_endpoints(
             }
         }
         for &(is_start, p2s) in &[(true, p_first), (false, p_last)] {
+            // An end on a seam from which one other line goes on is no end of the section.
+            if goes_on_over_a_seam(lines, li, p2s, &geom.periods) {
+                continue;
+            }
             let (u1, v1, u2, v2) = p2s.parameters();
             // An end on a face's edge counts too, for the boundary vertex pass: where the two
             // surfaces are tangent the walk can run into an edge short of the vertex the curve
@@ -4038,7 +4043,6 @@ fn snap_tangent_wline_endpoints(
     if cands.is_empty() {
         return Ok(());
     }
-    let geom = SnapGeom::new(hs1, hs2, tol_arc);
 
     // Connected components of nearby interior tangent endpoints.
     let max_gap = cmax(1.0e-2, 100.0 * tol_arc);
@@ -4226,7 +4230,7 @@ fn snap_tangent_wline_endpoints(
         // Where an edge of one face crosses one of the other the section ends as at a vertex.
         for (ci, cand) in cands.iter().enumerate() {
             if !snapped[ci] {
-                for p in edge_crossings_near(face1, face2, &cand.pt, 0.05 * cand.chord, surf_tol, far_shift)? {
+                for p in edge_crossings_near(face1, face2, &cand.pt, 0.05 * cand.chord, surf_tol, far_shift, false)? {
                     if !face_verts.iter().any(|q| q.distance(&p) <= 1.0e-9) {
                         face_verts.push(p);
                     }
@@ -4317,8 +4321,26 @@ fn snap_tangent_wline_endpoints(
     Ok(())
 }
 
+/// Whether exactly one other walked line starts or ends where line `li` ends with `end`, a period away in one of
+/// the parameters.
+fn goes_on_over_a_seam(lines: &[PatchLine], li: usize, end: &PntOn2S, periods: &[f64; 4]) -> bool {
+    let here = uv4(end);
+    let on = |q: &PntOn2S| {
+        let there = uv4(q);
+        q.value().distance(end.value()) <= 1.0e-6
+            && (0..4).any(|k| periods[k] > 0.0 && (here[k] - there[k]).abs() > 0.5 * periods[k])
+    };
+    let others = lines.iter().enumerate().filter(|(lj, l)| match l {
+        PatchLine::W(wl) if *lj != li && is_walked(wl) && wl.nb_pnts() > 1 => {
+            on(wl.point(1)) || on(wl.point(wl.nb_pnts()))
+        }
+        _ => false,
+    });
+    others.count() == 1
+}
+
 /// The points within `reach` of `at` where an edge of `face1` crosses an edge of `face2`, less than `gap`
-/// apart (both moved back by `far_shift`).
+/// apart (both moved back by `far_shift`). With `rims` a face's seams do not count: it does not end there.
 fn edge_crossings_near(
     face1: &Face,
     face2: &Face,
@@ -4326,6 +4348,7 @@ fn edge_crossings_near(
     reach: f64,
     gap: f64,
     far_shift: Option<occt_gp::Vec3>,
+    rims: bool,
 ) -> Result<Vec<Pnt>> {
     let shift = far_shift.unwrap_or_else(|| occt_gp::Vec3::new(0.0, 0.0, 0.0));
     let at = Pnt::new(at.x() + shift.x(), at.y() + shift.y(), at.z() + shift.z());
@@ -4336,6 +4359,9 @@ fn edge_crossings_near(
         while ex.more() {
             let e = occt_topo::Edge::from_shape_unchecked(ex.current().clone());
             ex.next();
+            if rims && bt::is_closed_on_face(&e, f) {
+                continue;
+            }
             let (Some(c), t0, t1) = bt::curve_transformed(&e)? else {
                 continue;
             };
@@ -4729,23 +4755,29 @@ fn gather_at_crossings(
     zone: &TangentZone<'_>,
     geom: &SnapGeom<'_>,
     far_shift: Option<occt_gp::Vec3>,
+    goes_on: [bool; 2],
 ) -> Result<()> {
     for vi in 1..=wl.nb_vertex() {
         let n = wl.nb_pnts();
+        // The ends at which another line goes on over a seam stay.
+        let stays = |i: i32| (i == 1 && goes_on[0]) || (i == n && goes_on[1]);
         let index = |k: i32, wl: &occt_intss::intpatch::wline::WLine| {
             (wl.vertex(k).parameter_on_line().round() as i32).clamp(1, n)
         };
+        if stays(index(vi, wl)) {
+            continue;
+        }
         let at = *wl.point(index(vi, wl));
         let Some(sine) = zone.sin_at(&at) else { continue };
         if sine >= 0.05 {
             continue;
         }
         let band = cmin(zone.tol_arc / sine.max(1.0e-12), zone.max_band);
-        let near = edge_crossings_near(zone.face1, zone.face2, at.value(), band, geom.surf_tol, far_shift)?;
+        let near = edge_crossings_near(zone.face1, zone.face2, at.value(), band, geom.surf_tol, far_shift, true)?;
         let nearest = near.into_iter().min_by(|p, q| p.distance(at.value()).total_cmp(&q.distance(at.value())));
         let Some(x) = nearest else { continue };
         let here: Vec<i32> = (1..=wl.nb_vertex())
-            .filter(|&k| wl.point(index(k, wl)).value().distance(&x) <= band)
+            .filter(|&k| !stays(index(k, wl)) && wl.point(index(k, wl)).value().distance(&x) <= band)
             .collect();
         let at_x = |k: &i32| wl.point(index(*k, wl)).value().distance(&x) <= 1.0e-9;
         let (lo, hi) = (here.iter().map(|&k| index(k, wl)).min(), here.iter().map(|&k| index(k, wl)).max());
@@ -4797,14 +4829,22 @@ fn clean_tangent_zones(
         tol_arc,
         max_band: cmax(1.0e-2, 100.0 * tol_arc),
     };
-    for line in lines.iter_mut() {
+    let go_on: Vec<[bool; 2]> = (0..lines.len())
+        .map(|li| match &lines[li] {
+            PatchLine::W(wl) if is_walked(wl) && wl.nb_pnts() > 1 => {
+                [1, wl.nb_pnts()].map(|i| goes_on_over_a_seam(lines, li, wl.point(i), &geom.periods))
+            }
+            _ => [false; 2],
+        })
+        .collect();
+    for (line, goes_on) in lines.iter_mut().zip(go_on) {
         let PatchLine::W(wl) = line else {
             continue;
         };
         if !is_walked(wl) {
             continue;
         }
-        gather_at_crossings(wl, &zone, geom, far_shift)?;
+        gather_at_crossings(wl, &zone, geom, far_shift, goes_on)?;
         zone.drop_crossings(wl, ctx)?;
         for is_start in [true, false] {
             zone.even_end_step(wl, is_start);
