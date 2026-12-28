@@ -391,7 +391,7 @@ impl Path {
         let t = unit(mix([-6.0 * x * y, y * (1.0 - 3.0 * x), x * (3.0 * x - 2.0), 6.0 * x * y]))?;
         let ((u, v), (w, z)) = (self.sup[0].project(c)?, self.sup[1].project(c)?);
         let (p, q) = (self.sup[0].d1(u, v)?.0, self.sup[1].d1(w, z)?.0);
-        Some(Station { a, x: [u, v, w, z], c, t, p: [p, q] })
+        Some(Station { a, x: self.same_turn([u, v, w, z], &near.x), c, t, p: [p, q] })
     }
 
     /// Finds the last sound ball before the end `side` of the path, at which the round fades out.
@@ -501,8 +501,19 @@ impl Path {
         }
         Some(Station {
             a: from.a + len,
+            x: self.same_turn(to.x, &g),
             ..*to
         })
+    }
+
+    /// The contact parameters `x`, found by themselves, on the turn round closed supports that `near`
+    /// is on: a path that starts or ends on a seam stays on its side of it.
+    fn same_turn(&self, x: [f64; 4], near: &[f64; 4]) -> [f64; 4] {
+        let (a, b) = (
+            super::branch(&self.sup[0].surf, (x[0], x[1]), (near[0], near[1])),
+            super::branch(&self.sup[1].surf, (x[2], x[3]), (near[2], near[3])),
+        );
+        [x[0] + a.0, x[1] + a.1, x[2] + b.0, x[3] + b.1]
     }
 
     /// The ball in the plane square to the edge at its point `e`, where the edge goes along `te`: the

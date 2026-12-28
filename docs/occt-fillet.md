@@ -136,5 +136,3 @@ closed form or an independent quadrature, not against OCCT.
 - A corner where convex and concave rounds mix, as at every edge of a stepped block, is refused.
 - A round is refused where a corner takes away a whole short piece of its edge, such as the bit between a cylinder's
   seam and a wall close by.
-- `tests/wave2_fillets.rs`: `case2_drafted_cross` and `case2b_drafted_cross_bspline_ruled_walls` fail, as they did
-  before these builders.
