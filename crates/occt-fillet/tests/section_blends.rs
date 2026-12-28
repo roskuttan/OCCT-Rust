@@ -471,3 +471,241 @@ fn blends_on_opposite_edges_do_not_overlap() {
         assert!(!up(d).is_done(), "a setback of {d} overlaps");
     }
 }
+
+/// The edges of `s` whose both ends satisfy `pred`.
+fn edges_where(s: &Shape, pred: impl Fn(&Pnt) -> bool) -> Vec<Edge> {
+    let ends = |e: &Edge| {
+        let (a, b) = top_exp::vertices(e, false);
+        [bt::pnt(&a), bt::pnt(&b)]
+    };
+    edges(s).into_iter().filter(|e| ends(e).iter().all(&pred)).collect()
+}
+
+fn blend_all(s: &Shape, es: &[Edge], sec: &BlendSection, d: f64) -> MakeFillet {
+    let mut mk = MakeFillet::new(s.clone());
+    for e in es {
+        mk.add_section(sec.clone(), d, d, e, None).unwrap();
+    }
+    mk.build();
+    assert!(mk.is_done(), "{:?}", mk.last_error());
+    mk
+}
+
+/// How many vertices lie off every plane of the block: the points in the middle of creased corners.
+fn free_points(s: &Shape, size: [f64; 3]) -> usize {
+    let mut map = IndexedMapOfShape::new();
+    top_exp::map_shapes(s, ShapeEnum::Vertex, &mut map);
+    let inside = |x: f64, l: f64| x > 1e-6 && x < l - 1e-6;
+    (1..=map.extent())
+        .map(|i| bt::pnt(&to_vertex(map.find_key(i)).unwrap()))
+        .filter(|p| inside(p.x(), size[0]) && inside(p.y(), size[1]) && inside(p.z(), size[2]))
+        .count()
+}
+
+/// What is taken off a cube of side 1 at the corner where three curvature-continuous blends of setback 1
+/// meet: 1 − ∫ of the patch `X = (f(v)·f(u), f(v)·g(u), g(v))`, by the divergence theorem in polar form:
+/// the volume under it is ∫ f(v)²·g'(v) dv times twice the section's area in (f, g).
+fn corner_taken() -> f64 {
+    let f = |t: f64| 1.0 - (1.0 - t).powi(4) - 2.0 * t * (1.0 - t).powi(3);
+    let n = 20000;
+    let (mut area, mut height) = (0.0, 0.0);
+    for i in 0..n {
+        let (a, b) = (i as f64 / n as f64, (i + 1) as f64 / n as f64);
+        let m = 0.5 * (a + b);
+        // f rises where g(t) = f(1 − t) falls.
+        area += f(1.0 - m) * (f(b) - f(a));
+        height += f(m).powi(2) * (f(1.0 - a) - f(1.0 - b));
+    }
+    1.0 - area * height
+}
+
+#[test]
+fn three_smooth_blends_meet_in_one_patch() {
+    let b = block();
+    let origin = |p: &Pnt| p.x().hypot(p.y()).hypot(p.z()) < 1e-6;
+    let three: Vec<Edge> = edges(&b)
+        .into_iter()
+        .filter(|e| {
+            let (p, q) = top_exp::vertices(e, false);
+            origin(&bt::pnt(&p)) || origin(&bt::pnt(&q))
+        })
+        .collect();
+    assert_eq!(three.len(), 3);
+    let mk = blend_all(&b, &three, &BlendSection::Curvature, 2.0);
+    let r = mk.shape().unwrap();
+    assert_valid("corner", r);
+    assert_eq!(free_points(r, [20.0, 10.0, 10.0]), 0, "no creases are left");
+    assert_eq!(faces(r).len(), 10);
+    let want = 2000.0 - G2_AREA * 4.0 * (18.0 + 8.0 + 8.0) - 8.0 * corner_taken();
+    assert_close("corner volume", vol_area(r).0, want, 1e-8);
+}
+
+#[test]
+fn a_block_smooth_all_around() {
+    let b = block();
+    let mk = blend_all(&b, &edges(&b), &BlendSection::Curvature, 2.0);
+    let r = mk.shape().unwrap();
+    assert_valid("block", r);
+    assert_eq!(free_points(r, [20.0, 10.0, 10.0]), 0);
+    assert_eq!(faces(r).len(), 6 + 12 + 8);
+    let want = 2000.0 - G2_AREA * 4.0 * 4.0 * (16.0 + 6.0 + 6.0) - 8.0 * 8.0 * corner_taken();
+    assert_close("block volume", vol_area(r).0, want, 1e-8);
+}
+
+#[test]
+fn the_circular_section_gives_the_octant_of_the_ball() {
+    let b = block();
+    let mk = blend_all(&b, &edges(&b), &BlendSection::Elliptic, 2.0);
+    let r = mk.shape().unwrap();
+    assert_valid("ball corners", r);
+    let want = 16.0 * 6.0 * 6.0
+        + 2.0 * 2.0 * (16.0 * 6.0 * 2.0 + 6.0 * 6.0)
+        + PI * 4.0 * (16.0 + 6.0 + 6.0)
+        + 4.0 / 3.0 * PI * 8.0;
+    assert_close("ball corners", vol_area(r).0, want, 1e-8);
+}
+
+#[test]
+fn smooth_blends_meet_in_the_bottom_of_a_pocket() {
+    let b = block();
+    let tool = MakeBox::from_corners(&Pnt::new(4.0, 2.0, 4.0), &Pnt::new(16.0, 8.0, 12.0)).solid().unwrap().as_shape().clone();
+    let s = Cut::new(b, tool).shape().clone();
+    let low = |p: &Pnt| p.x() > 3.0 && p.x() < 17.0 && p.y() > 1.0 && p.y() < 9.0;
+    let es: Vec<Edge> = edges_where(&s, low).into_iter().filter(|e| edge_mid(e).z() < 9.9).collect();
+    assert_eq!(es.len(), 8);
+    let mk = blend_all(&s, &es, &BlendSection::Curvature, 1.5);
+    let r = mk.shape().unwrap();
+    assert_valid("pocket", r);
+    assert_eq!(faces(r).len(), faces(&s).len() + 8 + 4);
+    let a = 1.5f64;
+    let want = vol_area(&s).0
+        + G2_AREA * a * a * (2.0 * 9.0 + 2.0 * 3.0 + 4.0 * 4.5)
+        + 4.0 * a.powi(3) * corner_taken();
+    assert_close("pocket volume", vol_area(r).0, want, 1e-8);
+}
+
+#[test]
+fn a_block_of_any_size_smooth_all_around() {
+    let taken = corner_taken();
+    for (x, y, z) in [(20.0, 10.0, 10.0), (20.0, 12.0, 9.0), (7.3, 31.0, 4.9)] {
+        for d in [0.05, 0.5, 1.0, 1.9, 2.0, 2.1, 2.4] {
+            let b = MakeBox::new(x, y, z).solid().unwrap().as_shape().clone();
+            let mk = blend_all(&b, &edges(&b), &BlendSection::Curvature, d);
+            let r = mk.shape().unwrap();
+            let name = format!("{x} x {y} x {z}, {d}");
+            assert_valid(&name, r);
+            assert_eq!(faces(r).len(), 26, "{name}");
+            let want = x * y * z - 4.0 * G2_AREA * d * d * (x + y + z - 6.0 * d) - 8.0 * d.powi(3) * taken;
+            assert_close(&name, vol_area(r).0, want, 1e-8);
+        }
+    }
+}
+
+#[test]
+fn a_smooth_blend_ends_on_slanted_faces() {
+    // The upright edges of a wedge with a sloping end: x runs from 0 to 20 − z.
+    let pts = [(0.0, 0.0), (20.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+    let s = prism_xy(&pts, 8.0);
+    // Along y = 0, z = 0 the blend ends on the slope at 45°, whose foot moves in with y.
+    let e = edge_at(&s, Pnt::new(10.0, 0.0, 0.0));
+    let mk = blend_all(&s, &[e], &BlendSection::Curvature, 2.0);
+    let r = mk.shape().unwrap();
+    assert_valid("slope", r);
+    assert_eq!(faces(r).len(), 7);
+    // The section's centroid lies 2·10/63 from each face.
+    let want = vol_area(&s).0 - G2_AREA * 4.0 * (20.0 - 2.0 * G2_CENTROID);
+    assert_close("slope volume", vol_area(r).0, want, 1e-8);
+}
+
+#[test]
+fn three_slanted_edges_meet_in_one_patch() {
+    // The corner of a cube cut off: a regular pyramid whose tip has three square corners, and whose
+    // foot has edges at 60°. All three edges at the tip.
+    let s = prism_xy(&[(0.0, 0.0), (9.0, 0.0), (0.0, 9.0)], 9.0);
+    let up = edges(&s).into_iter().filter(|e| edge_mid(e).distance(&Pnt::new(0.0, 0.0, 4.5)) < 1e-6);
+    let foot = [edge_at(&s, Pnt::new(4.5, 0.0, 0.0)), edge_at(&s, Pnt::new(0.0, 4.5, 0.0))];
+    let es: Vec<Edge> = up.chain(foot).collect();
+    assert_eq!(es.len(), 3);
+    let mk = blend_all(&s, &es, &BlendSection::Curvature, 1.5);
+    let r = mk.shape().unwrap();
+    assert_valid("wedge corner", r);
+    assert_eq!(faces(r).len(), 5 + 3 + 1);
+    let (d, c) = (1.5f64, 1.5 * G2_CENTROID);
+    let want = vol_area(&s).0 - G2_AREA * d * d * (7.5 + 2.0 * (7.5 - c)) - d.powi(3) * corner_taken();
+    assert_close("wedge corner volume", vol_area(r).0, want, 1e-8);
+}
+
+#[test]
+fn curvature_goes_on_over_the_sides_of_the_patch() {
+    use occt_geom::GeomSurface;
+    let b = block();
+    let mk = blend_all(&b, &edges(&b), &BlendSection::Curvature, 2.0);
+    let mut patches = 0;
+    for f in faces(mk.shape().unwrap()) {
+        let s = bt::surface(&f).0.unwrap();
+        if !matches!(&*s, Surface::Bezier(_)) {
+            continue;
+        }
+        patches += 1;
+        for i in 1..=20 {
+            let t = i as f64 / 20.0;
+            // Across each side: the blend beside it is straight that way, so the patch must neither
+            // turn off that direction nor bend.
+            for (u, v) in [(t, 1.0), (0.0, t), (1.0, t)] {
+                let d = s.d2(u, v).unwrap();
+                let (across, bend) = if v == 1.0 && u > 0.0 && u < 1.0 { (d.d1v, d.d2v) } else { (d.d1u, d.d2u) };
+                let big = [across.x(), across.y(), across.z()].map(f64::abs);
+                let m = across.magnitude();
+                assert!(big.iter().any(|x| (x - m).abs() < 1e-12), "leaves along the blend");
+                assert!(bend.crossed(&across).magnitude() < 1e-10, "bends at the seam");
+            }
+        }
+    }
+    assert_eq!(patches, 8);
+}
+
+#[test]
+fn a_hole_in_the_way_is_not_covered() {
+    // A narrow hole through the block, inside the space of the blend: nothing wrong may come out.
+    let b = block();
+    let tool = MakeBox::from_corners(&Pnt::new(5.0, 0.5, -1.0), &Pnt::new(6.0, 1.0, 11.0)).solid().unwrap().as_shape().clone();
+    let s = Cut::new(b, tool).shape().clone();
+    let e = edge_at(&s, Pnt::new(10.0, 0.0, 0.0));
+    let mut mk = MakeFillet::new(s.clone());
+    mk.add_section(BlendSection::Curvature, 2.0, 2.0, &e, None).unwrap();
+    mk.build();
+    if mk.is_done() {
+        let r = mk.shape().unwrap();
+        assert_valid("hole", r);
+        let v = vol_area(r).0;
+        let whole = 2000.0 - G2_AREA * 4.0 * 20.0;
+        assert!(v < whole - 4.5 && v > whole - 5.0, "{v}");
+    }
+}
+
+#[test]
+fn a_corner_with_unlike_angles_keeps_its_creases() {
+    // A six-sided prism: 120° between the walls, 90° at the top.
+    let pts: Vec<(f64, f64)> = (0..6).map(|i| (PI / 3.0 * i as f64).sin_cos()).map(|(s, c)| (10.0 * c, 10.0 * s)).collect();
+    let s = prism_xy(&pts, 8.0);
+    let at: Vec<Edge> = edges(&s)
+        .into_iter()
+        .filter(|e| {
+            let (p, q) = top_exp::vertices(e, false);
+            [p, q].iter().any(|v| bt::pnt(v).distance(&Pnt::new(10.0, 0.0, 8.0)) < 1e-6)
+        })
+        .collect();
+    assert_eq!(at.len(), 3);
+    let mk = blend_all(&s, &at, &BlendSection::Curvature, 1.0);
+    assert_valid("prism", mk.shape().unwrap());
+    let mut map = IndexedMapOfShape::new();
+    top_exp::map_shapes(&s, ShapeEnum::Vertex, &mut map);
+    assert!((1..=map.extent()).all(|i| mk.generated(map.find_key(i)).is_empty()));
+    let b = block();
+    let mk = blend_all(&b, &edges(&b), &BlendSection::Curvature, 1.0);
+    let mut map = IndexedMapOfShape::new();
+    top_exp::map_shapes(&b, ShapeEnum::Vertex, &mut map);
+    assert!((1..=8).all(|i| mk.generated(map.find_key(i)).len() == 1));
+    assert!(edges(&b).iter().all(|e| mk.generated(e.as_shape()).len() == 1));
+    assert!(faces(&b).iter().all(|f| mk.modified(f.as_shape()).len() == 1));
+}

@@ -11777,6 +11777,10 @@ fn run_general_ops(
         }
     }
 
+    if let Some(done) = build_section_bodies(&current, &prepared, &mod_tracks)? {
+        return Ok(done);
+    }
+
     // The volume of `current`, when a step has just measured it as its result: the next step starts from the
     // same solid, so it takes the number instead of integrating the volume again.
     let mut current_vol: Option<f64> =
@@ -12342,9 +12346,115 @@ fn run_general_ops(
         if let Some(filled) = apply_concave_3edge_fillet_corner_caps(&current, &prepared)? {
             current = filled;
         }
+        round_section_corners(&mut current, &prepared, &mut gen_tracks, &mut mod_tracks)?;
     }
 
     finish(current, gen_tracks, mod_tracks)
+}
+
+/// All blends at once without cutting (see [`super::section_body`]), if every one has a section of its
+/// own and a straight edge between flat faces.
+#[allow(clippy::type_complexity)]
+fn build_section_bodies(
+    current: &Shape,
+    prepared: &[PreparedSpec],
+    mod_tracks: &[(Shape, Vec<Shape>)],
+) -> Result<Option<(Shape, FilletHistory)>> {
+    use super::section_body::{build, Blend};
+    let mut blends = Vec::with_capacity(prepared.len());
+    for sp in prepared {
+        let (
+            PreparedGeom::PlanarPlanar { p0, p1, n1, n2, f1_fp, f2_fp, swallowed_tiny_face: false, .. },
+            OpParams::Chamfer { section: Some(_), method, d1, d2, angle, ref_face_fp },
+        ) = (&sp.geom, &sp.op)
+        else {
+            return Ok(None);
+        };
+        let theta = PI - n1.dot(n2).clamp(-1.0, 1.0).acos();
+        let (a, b) = resolve_chamfer_dists(*method, *d1, *d2, *angle, ref_face_fp.as_ref(), f1_fp, f2_fp, theta)?;
+        let Some(net) = section_net_for(&sp.op, f1_fp, f2_fp, theta)? else { return Ok(None) };
+        blends.push(Blend { ends: [*p0, *p1], normals: [*n1, *n2], setbacks: [a, b], net });
+    }
+    if blends.is_empty() {
+        return Ok(None);
+    }
+    let Some(done) = build(current, &blends)? else { return Ok(None) };
+    let mut made: Vec<(Shape, Vec<Shape>)> = Vec::new();
+    for (sp, f) in prepared.iter().zip(done.blends) {
+        made.push((sp.orig_edge.as_shape().clone(), vec![f]));
+    }
+    for (v, f) in done.patches {
+        // The corner as the caller knows it.
+        let at = brep_tool::pnt(&v);
+        let own = prepared.iter().flat_map(|sp| <[_; 2]>::from(top_exp::vertices(&sp.orig_edge, false)));
+        let own = own.into_iter().find(|w| brep_tool::pnt(w).distance(&at) < 1e-6).unwrap_or(v);
+        made.push((own.as_shape().clone(), vec![f]));
+    }
+    let mut changed = mod_tracks.to_vec();
+    for (old, new) in done.changed {
+        match changed.iter_mut().flat_map(|t| &mut t.1).find(|s| s.is_same(&old)) {
+            Some(s) => *s = new,
+            None => changed.push((old, vec![new])),
+        }
+    }
+    // What does not hold there is left to the general way.
+    Ok(finish(done.shape, made, changed).ok())
+}
+
+/// Puts a patch at each corner where three blends with a section of their own meet (see
+/// [`super::section_corner`]). A corner of another kind keeps the creases between its blends.
+fn round_section_corners(
+    current: &mut Shape,
+    prepared: &[PreparedSpec],
+    gen_tracks: &mut Vec<(Shape, Vec<Shape>)>,
+    mod_tracks: &mut [(Shape, Vec<Shape>)],
+) -> Result<()> {
+    use super::section_corner::{round, Arm};
+    let mut corners: Vec<(occt_topo::Vertex, Vec<(Arm, bool)>)> = Vec::new();
+    for sp in prepared {
+        let (
+            PreparedGeom::PlanarPlanar { p0, p1, n1, n2, f1_fp, f2_fp, is_convex, swallowed_tiny_face: false, .. },
+            OpParams::Chamfer { section: Some(_), d1, d2, .. },
+        ) = (&sp.geom, &sp.op)
+        else {
+            continue;
+        };
+        if (d1 - d2).abs() > 1e-9 {
+            continue;
+        }
+        let theta = PI - n1.dot(n2).clamp(-1.0, 1.0).acos();
+        let Some(net) = section_net_for(&sp.op, f1_fp, f2_fp, theta)? else { continue };
+        let (a, b) = top_exp::vertices(&sp.orig_edge, false);
+        for v in [a, b] {
+            let p = brep_tool::pnt(&v);
+            let far = if p.distance(p0) < p.distance(p1) { p1 } else { p0 };
+            let along = Vec3::from_points(&p, far).normalized()?;
+            let arm = (Arm { along, setback: *d1, net: net.clone() }, *is_convex);
+            match corners.iter_mut().find(|c| c.0.as_shape().is_same(v.as_shape())) {
+                Some(c) => c.1.push(arm),
+                None => corners.push((v, vec![arm])),
+            }
+        }
+    }
+    for (v, arms) in corners {
+        if arms.iter().any(|a| a.1 != arms[0].1) {
+            continue;
+        }
+        let Ok(arms) = <[Arm; 3]>::try_from(arms.into_iter().map(|a| a.0).collect::<Vec<_>>()) else {
+            continue;
+        };
+        let Some(done) = round(current, brep_tool::pnt(&v), &arms)? else { continue };
+        *current = done.shape;
+        for (_, shapes) in gen_tracks.iter_mut().chain(mod_tracks.iter_mut()) {
+            for s in shapes {
+                if let Some((_, new)) = done.changed.iter().find(|c| c.0.is_same(s)) {
+                    *s = new.clone();
+                }
+            }
+        }
+        gen_tracks.push((v.as_shape().clone(), vec![done.patch]));
+    }
+    Ok(())
 }
 
 /// Checks the finished solid and records what became of the edges and faces.

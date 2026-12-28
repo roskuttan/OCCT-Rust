@@ -3016,7 +3016,7 @@ fn uncrossed(f: &Face) -> Result<(Vec<Loop>, usize)> {
 }
 
 /// A changed face's loops close, do not cross, and lie in and out of each other as they did.
-fn check_loops(new: &Face, old: &Face) -> Result<()> {
+pub(super) fn check_loops(new: &Face, old: &Face) -> Result<()> {
     let (after, n) = uncrossed(new)?;
     if new.as_shape().is_same(old.as_shape()) {
         return Ok(());
