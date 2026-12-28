@@ -517,7 +517,7 @@ impl FaceFace {
             for i in 1..=nb_lin {
                 lines.push(self.my_intersector.line(i)?.clone());
             }
-            carry_on_over_seams(&mut lines, (&sa1, &mut dom1), (&sa2, &mut dom2), [tol_tang, tol_arc, deflection, uv_max_step])?;
+            carry_on_over_seams(&mut lines, (&sa1, &mut dom1), (&sa2, &mut dom2), (&hs1, &hs2), [tol_tang, tol_arc, deflection, uv_max_step])?;
             snap_tangent_wline_endpoints(&mut lines, &hs1, &hs2, &face1, &face2, tol_arc, far_shift, ctx)?;
             clean_tangent_zones(&mut lines, &hs1, &hs2, &face1, &face2, tol_arc, far_shift, ctx)?;
             for line in &lines {
@@ -4175,8 +4175,15 @@ fn carry_on_over_seams(
     lines: &mut Vec<PatchLine>,
     (s1, d1): (&SurfaceAdaptor, &mut BaseTopolTool<'_>),
     (s2, d2): (&SurfaceAdaptor, &mut BaseTopolTool<'_>),
+    (hs1, hs2): (&GeomAdaptorSurface, &GeomAdaptorSurface),
     [tol_tang, tol_arc, deflection, max_step]: [f64; 4],
 ) -> Result<()> {
+    let bounds = [
+        (s1.first_u_parameter(), s1.last_u_parameter()),
+        (s1.first_v_parameter(), s1.last_v_parameter()),
+        (s2.first_u_parameter(), s2.last_u_parameter()),
+        (s2.first_v_parameter(), s2.last_v_parameter()),
+    ];
     let mut seams: Vec<(usize, f64, f64)> = Vec::new();
     for (k, s) in [(0, s1), (2, s2)] {
         if s.is_u_closed()? {
@@ -4196,11 +4203,12 @@ fn carry_on_over_seams(
     while li < lines.len() && lines.len() < 1000 {
         let ends = match &lines[li] {
             PatchLine::W(wl) if is_walked(wl) && wl.nb_pnts() > 2 => {
-                vec![*wl.point(1), *wl.point(wl.nb_pnts())]
+                let n = wl.nb_pnts();
+                vec![(*wl.point(1), *wl.point(2)), (*wl.point(n), *wl.point(n - 1))]
             }
             _ => Vec::new(),
         };
-        for end in ends {
+        for (end, before) in ends {
             let mut at = uv4(&end);
             let mut on_seam = false;
             for &(k, lo, hi) in &seams {
@@ -4232,6 +4240,19 @@ fn carry_on_over_seams(
             let [u1, v1, u2, v2] = at;
             // A walk that cannot be started is no worse than none.
             let _ = walk.perform_start(s1, d1, s2, d2, u1, v1, u2, v2, tol_tang, tol_arc, deflection, max_step);
+            if walk.lines().is_empty() {
+                // The surfaces all but touch there.
+                let toward = occt_gp::Vec3::from_points(before.value(), &p);
+                if let Some(points) = crate::exact_section::trace(hs1, hs2, at, &toward, &bounds) {
+                    let mut line = occt_intss::intsurf::line_on_2s::LineOn2S::new();
+                    for (q, [u1, v1, u2, v2], _) in &points {
+                        line.add(&PntOn2S { pt: *q, u1: *u1, v1: *v1, u2: *u2, v2: *v2 });
+                    }
+                    let middle = points.len() / 2;
+                    let tangent = (points[middle].2, middle as i32 + 1);
+                    let _ = walk.perform_points(&line, tangent, s1, d1, s2, d2, tol_tang);
+                }
+            }
             if walk.is_done() {
                 lines.extend(walk.lines().iter().cloned());
             }

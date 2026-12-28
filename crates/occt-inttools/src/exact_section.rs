@@ -149,6 +149,14 @@ struct Local {
     normal: Vec3,
 }
 
+fn local(hs: [&GeomAdaptorSurface; 2], uv: &Uv4) -> Option<[Local; 2]> {
+    let one = |i: usize| -> Option<Local> {
+        let d = hs[i].d1(uv[2 * i], uv[2 * i + 1]).ok()?;
+        Some(Local { d1u: d.d1u, d1v: d.d1v, normal: d.d1u.crossed(&d.d1v) })
+    };
+    Some([one(0)?, one(1)?])
+}
+
 impl Local {
     /// The rates of the parameters that give the tangent vector `w`.
     fn rates(&self, w: &Vec3) -> (f64, f64) {
@@ -159,6 +167,49 @@ impl Local {
     }
 }
 
+/// The point on both surfaces that `along` picks, from the parameters `x` nearby.
+fn solve(hs: [&GeomAdaptorSurface; 2], mut x: Uv4, along: Along) -> Option<(Pnt, Uv4)> {
+    let mut before = f64::INFINITY;
+    for _ in 0..20 {
+        let a = hs[0].d1(x[0], x[1]).ok()?;
+        let b = hs[1].d1(x[2], x[3]).ok()?;
+        let r = Vec3::from_points(&b.p, &a.p);
+        let mut m = [
+            [a.d1u.x(), a.d1v.x(), -b.d1u.x(), -b.d1v.x(), -r.x()],
+            [a.d1u.y(), a.d1v.y(), -b.d1u.y(), -b.d1v.y(), -r.y()],
+            [a.d1u.z(), a.d1v.z(), -b.d1u.z(), -b.d1v.z(), -r.z()],
+            [0.0; 5],
+        ];
+        match along {
+            Along::Plane(p, d) => {
+                m[3] = [a.d1u.dot(&d), a.d1v.dot(&d), 0.0, 0.0, -Vec3::from_points(&p, &a.p).dot(&d)];
+            }
+            Along::Coordinate(k, value) => {
+                m[3][k] = 1.0;
+                m[3][4] = value - x[k];
+            }
+        }
+        let dx = solve4(m)?;
+        for k in 0..4 {
+            x[k] += dx[k];
+        }
+        let step = (a.d1u.multiplied(dx[0]) + a.d1v.multiplied(dx[1])).magnitude()
+            + (b.d1u.multiplied(dx[2]) + b.d1v.multiplied(dx[3])).magnitude();
+        // The smaller the angle between the surfaces, the less sure the last digits.
+        let stalled = step < 1.0e-9 && step > 0.5 * before;
+        before = step;
+        if stalled || step < 1.0e-12 * (1.0 + a.p.xyz().modulus()) {
+            if let Along::Coordinate(k, value) = along {
+                x[k] = value;
+            }
+            let (p, q) = (hs[0].value(x[0], x[1]).ok()?, hs[1].value(x[2], x[3]).ok()?);
+            return (p.distance(&q) < 1.0e-10 * (1.0 + p.xyz().modulus()))
+                .then(|| (Pnt::from_xyz((p.xyz() + q.xyz()).multiplied(0.5)), x));
+        }
+    }
+    None
+}
+
 impl Section<'_> {
     fn uv(&self, t: f64) -> Option<Uv4> {
         let (a, b) = (self.pc[0].value(t).ok()?, self.pc[1].value(t).ok()?);
@@ -166,54 +217,11 @@ impl Section<'_> {
     }
 
     fn local(&self, uv: &Uv4) -> Option<[Local; 2]> {
-        let one = |i: usize| -> Option<Local> {
-            let d = self.hs[i].d1(uv[2 * i], uv[2 * i + 1]).ok()?;
-            Some(Local { d1u: d.d1u, d1v: d.d1v, normal: d.d1u.crossed(&d.d1v) })
-        };
-        Some([one(0)?, one(1)?])
+        local(self.hs, uv)
     }
 
-    /// The point on both surfaces that `along` picks, from the parameters `x` nearby.
-    fn solve(&self, mut x: Uv4, along: Along) -> Option<(Pnt, Uv4)> {
-        let mut before = f64::INFINITY;
-        for _ in 0..20 {
-            let a = self.hs[0].d1(x[0], x[1]).ok()?;
-            let b = self.hs[1].d1(x[2], x[3]).ok()?;
-            let r = Vec3::from_points(&b.p, &a.p);
-            let mut m = [
-                [a.d1u.x(), a.d1v.x(), -b.d1u.x(), -b.d1v.x(), -r.x()],
-                [a.d1u.y(), a.d1v.y(), -b.d1u.y(), -b.d1v.y(), -r.y()],
-                [a.d1u.z(), a.d1v.z(), -b.d1u.z(), -b.d1v.z(), -r.z()],
-                [0.0; 5],
-            ];
-            match along {
-                Along::Plane(p, d) => {
-                    m[3] = [a.d1u.dot(&d), a.d1v.dot(&d), 0.0, 0.0, -Vec3::from_points(&p, &a.p).dot(&d)];
-                }
-                Along::Coordinate(k, value) => {
-                    m[3][k] = 1.0;
-                    m[3][4] = value - x[k];
-                }
-            }
-            let dx = solve4(m)?;
-            for k in 0..4 {
-                x[k] += dx[k];
-            }
-            let step = (a.d1u.multiplied(dx[0]) + a.d1v.multiplied(dx[1])).magnitude()
-                + (b.d1u.multiplied(dx[2]) + b.d1v.multiplied(dx[3])).magnitude();
-            // The smaller the angle between the surfaces, the less sure the last digits.
-            let stalled = step < 1.0e-9 && step > 0.5 * before;
-            before = step;
-            if stalled || step < 1.0e-12 * (1.0 + a.p.xyz().modulus()) {
-                if let Along::Coordinate(k, value) = along {
-                    x[k] = value;
-                }
-                let (p, q) = (self.hs[0].value(x[0], x[1]).ok()?, self.hs[1].value(x[2], x[3]).ok()?);
-                return (p.distance(&q) < 1.0e-10 * (1.0 + p.xyz().modulus()))
-                    .then(|| (Pnt::from_xyz((p.xyz() + q.xyz()).multiplied(0.5)), x));
-            }
-        }
-        None
+    fn solve(&self, x: Uv4, along: Along) -> Option<(Pnt, Uv4)> {
+        solve(self.hs, x, along)
     }
 
     /// The old curve at `t`.
@@ -741,4 +749,93 @@ fn build(nodes: &[Node], first: f64, tangential: f64) -> Option<Curve3d> {
         Some(Arc::new(Curve2d::BSpline(BSplineCurve2d::new(poles, ts.clone(), mults.clone(), 5, false).ok()?)))
     };
     Some(Curve3d::new(Some(curve), flat(0), flat(1), 0.0, tangential))
+}
+
+/// The sine of the angle between two surfaces below which the direction of their section is not known.
+const NO_DIRECTION: f64 = 1.0e-8;
+/// How far the section may turn between two points of `trace`.
+const TURN: f64 = 0.05;
+
+/// The section from the parameters `start`, going on in the direction `toward`, to where one of its four
+/// parameters leaves its `bounds`: points as close as its turning asks for, at least nine. For places where
+/// the surfaces all but touch; the walk cannot start there. The direction is still known: at an angle of
+/// 1e-6 the cross product of the normals keeps nine digits.
+pub(crate) fn trace(
+    hs1: &GeomAdaptorSurface,
+    hs2: &GeomAdaptorSurface,
+    start: Uv4,
+    toward: &Vec3,
+    bounds: &[(f64, f64); 4],
+) -> Option<Vec<(Pnt, Uv4, Vec3)>> {
+    let coarse = trace_with(hs1, hs2, start, toward, bounds, f64::INFINITY)?;
+    if coarse.len() >= 9 {
+        return Some(coarse);
+    }
+    let length: f64 = coarse.windows(2).map(|w| w[0].0.distance(&w[1].0)).sum();
+    trace_with(hs1, hs2, start, toward, bounds, length / 8.5)
+}
+
+fn trace_with(
+    hs1: &GeomAdaptorSurface,
+    hs2: &GeomAdaptorSurface,
+    start: Uv4,
+    toward: &Vec3,
+    bounds: &[(f64, f64); 4],
+    longest: f64,
+) -> Option<Vec<(Pnt, Uv4, Vec3)>> {
+    let hs = [hs1, hs2];
+    // The direction at a point, the way `along` goes, and the rates of the parameters.
+    let heading = |uv: &Uv4, along: &Vec3| -> Option<(Vec3, Uv4)> {
+        let sides = local(hs, uv)?;
+        let dir = sides[0].normal.crossed(&sides[1].normal);
+        let size = dir.magnitude();
+        if size <= NO_DIRECTION * sides[0].normal.magnitude() * sides[1].normal.magnitude() {
+            return None;
+        }
+        let dir = dir.divided(size.copysign(dir.dot(along)));
+        let ((u1, v1), (u2, v2)) = (sides[0].rates(&dir), sides[1].rates(&dir));
+        Some((dir, [u1, v1, u2, v2]))
+    };
+    let ahead = |uv: &Uv4, rates: &Uv4, h: f64| -> Uv4 { std::array::from_fn(|k| uv[k] + h * rates[k]) };
+    let (p, uv) = solve(hs, start, Along::Plane(hs1.value(start[0], start[1]).ok()?, *toward))?;
+    let (dir, mut rates) = heading(&uv, toward)?;
+    let mut points = vec![(p, uv, dir)];
+    let mut h = longest.min(1.0e-3);
+    while points.len() < MAX_NODES {
+        let (p, uv, dir) = *points.last()?;
+        let next = solve(hs, ahead(&uv, &rates, h), Along::Plane(p.translated(&dir.multiplied(h)), dir))
+            .filter(|(q, _)| q.distance(&p) < 1.1 * h)
+            .and_then(|(q, w)| heading(&w, &dir).map(|(d, r)| (q, w, d, r)))
+            .filter(|(_, _, d, _)| d.crossed(&dir).magnitude() < TURN);
+        let Some((q, w, d, r)) = next else {
+            h *= 0.5;
+            if h < SHORTEST {
+                return None;
+            }
+            continue;
+        };
+        // The bound met first, if any.
+        let out = (0..4)
+            .filter_map(|k| {
+                let edge = if w[k] < bounds[k].0 { bounds[k].0 } else { bounds[k].1 };
+                (w[k] < bounds[k].0 || w[k] > bounds[k].1).then(|| (k, edge, (edge - uv[k]) / (w[k] - uv[k])))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        if let Some((k, edge, share)) = out {
+            let guess = ahead(&uv, &rates, h * share.clamp(0.0, 1.0));
+            let (q, w) = solve(hs, guess, Along::Coordinate(k, edge))?;
+            if q.distance(&p) > 1.1 * h {
+                return None;
+            }
+            if q.distance(&p) > SHORTEST {
+                let d = heading(&w, &dir).map_or(dir, |x| x.0);
+                points.push((q, w, d));
+            }
+            return (points.len() > 1).then_some(points);
+        }
+        points.push((q, w, d));
+        rates = r;
+        h = (2.0 * h).min(longest);
+    }
+    None
 }
