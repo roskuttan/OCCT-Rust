@@ -474,7 +474,9 @@ fn trace_path(
                     break;
                 }
                 let ang = if e_cand.as_shape().is_same(e_out_a.as_shape()) {
-                    two_pi
+                    // Back along itself only where nothing else goes on: an edge that leaves in the
+                    // very direction this one came from turns by a whole turn too.
+                    2.0 * two_pi
                 } else {
                     if is_closed {
                         let p2dx = coord_2d_vf(&e_cand, face);

@@ -1602,6 +1602,8 @@ impl PaveFiller {
             sq_dist: f64,
             sin_angle: f64,
             tol: f64,
+            /// The curve's ends that the vertex covers.
+            covered_ends: Vec<Pnt>,
         }
         let eps = precision::REAL_SMALL;
         let mut vert_order: Vec<i32> = Vec::new();
@@ -1644,6 +1646,13 @@ impl PaveFiller {
                         sq_dist,
                         sin_angle: sin_a,
                         tol: tol_r3d,
+                        covered_ends: match ic.bounds() {
+                            Ok(Some((_, _, p0, p1))) => {
+                                let reach = bt::tolerance_vertex(&v) + tol_r3d;
+                                [p0, p1].into_iter().filter(|p| p.distance(&pv) <= reach).collect()
+                            }
+                            _ => Vec::new(),
+                        },
                     });
                 }
             }
@@ -1660,9 +1669,24 @@ impl PaveFiller {
                 .fold(f64::INFINITY, f64::min);
             let mut max_kept = -1.0_f64;
             let mut removed = false;
-            for pbd in list {
+            // Departure from OCCT, which takes the vertex off a curve that only runs into it lengthwise: a section
+            // cut in two where it runs along an edge (a plane that touches a ball's seam) goes on from the piece
+            // through the vertex, and that piece, shorter than the vertex, becomes no edge. Without the vertex
+            // the other piece ends in nothing, its loop stays open and half the ball was gone without a word.
+            let goes_on = |k: usize| {
+                list.iter().enumerate().any(|(o, other)| {
+                    o != k
+                        && other.sq_dist <= min_dist.max(other.tol * other.tol)
+                        && other.covered_ends.len() == 2
+                        && other
+                            .covered_ends
+                            .iter()
+                            .any(|p| list[k].covered_ends.iter().any(|q| p.distance(q) <= precision::confusion()))
+                })
+            };
+            for (k, pbd) in list.iter().enumerate() {
                 let check_dist = 100.0 * (pbd.tol * pbd.tol).max(min_dist);
-                if pbd.sq_dist > check_dist && pbd.sin_angle < SIN_MIN {
+                if pbd.sq_dist > check_dist && pbd.sin_angle < SIN_MIN && !goes_on(k) {
                     pbd.pb.borrow_mut().remove_ext_pave(nv);
                     removed = true;
                 } else if pbd.sq_dist > max_kept {

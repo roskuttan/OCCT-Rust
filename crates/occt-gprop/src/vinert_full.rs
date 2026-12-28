@@ -25,6 +25,7 @@
 //!   surface. At a C0 knot the integrand jumps, and OCCT's rule, not knowing where, converges on a
 //!   wrong value with a small error estimate: 1e-3 off on some natural B-spline faces of the gprop
 //!   goldens, at any tolerance.
+//! - It is split as well where the boundary turns beside a pole ([`GFace::turns_beside_a_pole`]).
 //! - The integrals are split only at knots of continuity C2 or less, not at every knot as OCCT
 //!   does; between them the integrand is smooth and the spans follow the tolerance. A fitted
 //!   envelope face with 569 × 277 simple knots of degree 7 took 15 s split at every knot.
@@ -339,7 +340,8 @@ pub(crate) fn face_estimate(
         }
         let (t_min, t_max) = (surf.first_parameter(), surf.last_parameter());
         let t_pieces = surf.t_pieces(t_min, t_max);
-        budget.pieces += t_pieces.len() + surf.v_knot_crossings(t_min, t_max)?.len();
+        budget.pieces += t_pieces.len() + surf.v_knot_crossings(t_min, t_max)?.len()
+            + surf.turns_beside_a_pole(t_min, t_max)?.len();
         let surf_ref: &GFace = surf;
         let mut outer = |t: f64| -> Result<V> {
             let (p2d, v2d) = surf_ref.d12d(t)?;
@@ -573,7 +575,9 @@ pub(crate) fn face_props(
         let (t_min, t_max) = (surf.first_parameter(), surf.last_parameter());
         let mut t_pieces = surf.t_pieces(t_min, t_max);
         let nb_spans = (t_pieces.len() as i32).max(1);
-        for c in surf.v_knot_crossings(t_min, t_max)? {
+        let mut breaks = surf.v_knot_crossings(t_min, t_max)?;
+        breaks.extend(surf.turns_beside_a_pole(t_min, t_max)?);
+        for c in breaks {
             if let Some(i) = t_pieces.iter().position(|&(a, b, _)| a < c && c < b) {
                 let (a, b, n) = t_pieces[i];
                 let n0 = ((n as f64 * (c - a) / (b - a)).round() as usize).clamp(1, n.max(2) - 1);

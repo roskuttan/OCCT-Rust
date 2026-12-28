@@ -893,6 +893,52 @@ impl GFace {
         Ok(out)
     }
 
+    /// The parameters in `(tmin, tmax)` where the current curve turns back in V while U races: it
+    /// passes a hair beside a pole (not in OCCT). Along such a curve the outer integrand steps from
+    /// one side's width to the other's. Next to the end of a span, closer than the rule's first
+    /// node, neither the rule nor its error estimate sees it: a ball cut by a plane 0.001 mm beside
+    /// its poles came out 5e-3 mm³ off, whatever accuracy down to 1e-9 was asked for.
+    pub fn turns_beside_a_pole(&self, tmin: f64, tmax: f64) -> Result<Vec<f64>> {
+        let round = matches!(
+            self.s().get_type(),
+            SurfaceType::Sphere | SurfaceType::Cone | SurfaceType::Torus | SurfaceType::SurfaceOfRevolution
+        );
+        let c = self.c();
+        if !round || tmax <= tmin || matches!(&**c.curve(), Curve2d::Line(_)) {
+            return Ok(Vec::new());
+        }
+        const SAMPLES: usize = 64;
+        let mut out = Vec::new();
+        let mut t0 = tmin;
+        let mut w0 = c.d1(t0)?.1.y();
+        for i in 1..=SAMPLES {
+            let t1 = tmin + (tmax - tmin) * i as f64 / SAMPLES as f64;
+            let w1 = c.d1(t1)?.1.y();
+            if w0 * w1 < 0. {
+                let (mut a, mut b) = (t0, t1);
+                for _ in 0..100 {
+                    let m = 0.5 * (a + b);
+                    if !(m > a && m < b) {
+                        break;
+                    }
+                    if (c.d1(m)?.1.y() < 0.) == (w0 < 0.) {
+                        a = m;
+                    } else {
+                        b = m;
+                    }
+                }
+                let t = 0.5 * (a + b);
+                if c.d1(t)?.1.x().abs() * (tmax - tmin) > 4. * std::f64::consts::PI {
+                    out.push(t);
+                }
+            }
+            if w1 != 0. {
+                (t0, w0) = (t1, w1);
+            }
+        }
+        Ok(out)
+    }
+
     /// GetTKnots(TMin, TMax): the curve's span bounds when spans are used on a B-spline surface.
     pub fn get_t_knots(&self, tmin: f64, tmax: f64) -> Vec<f64> {
         let is_bspline = self.s().get_type() == SurfaceType::BSplineSurface;
