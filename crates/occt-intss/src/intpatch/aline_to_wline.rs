@@ -154,6 +154,21 @@ impl<'a> ALineToWLine<'a> {
         self.tol3d
     }
 
+    /// Closes the loop where its two branches end apart, and takes the vertices there along.
+    pub(crate) fn close_turns(&self, aline: &mut ALine) -> Result<()> {
+        let moved = aline.close_turns(self.tol3d);
+        let Ok((_, last)) = aline.curve().domain() else { return Ok(()) };
+        for i in 1..=aline.nb_vertex() {
+            let t = aline.vertex(i).parameter_on_line();
+            // A curve of both branches comes back to its first angle at the end.
+            if moved.contains(&t) || t == last && !moved.is_empty() {
+                let p = on_quadrics(&self.quad1, &self.quad2, &aline.value(t)?);
+                aline.vertex_mut(i).set_pnt_on_2s(&p);
+            }
+        }
+        Ok(())
+    }
+
     /// CorrectEndPoint: the end point at a pole/apex gets the U extrapolated from the two points before it.
     fn correct_end_point(&self, line: &mut LineOn2S, index: i32) -> Result<()> {
         let tol = 1.0e-5;

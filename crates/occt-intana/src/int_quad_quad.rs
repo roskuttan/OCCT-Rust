@@ -352,7 +352,14 @@ impl IntQuadQuad {
                 }
                 i += 1;
             }
+            self.set_turns(&pol_dis);
         }
+    }
+
+    /// Tells the curves where they turn back, at the roots of the discriminant.
+    fn set_turns(&mut self, discriminant: &TrigonometricRoots) {
+        let roots = &discriminant.roots[..discriminant.nb_roots.max(0) as usize];
+        self.the_curve.iter_mut().take(self.nb_curves.max(0) as usize).for_each(|c| c.set_turns(roots));
     }
 
     /// Perform(gp_Cone, IntAna_Quadric, Tol): the tolerance is not used. A curve evaluation outside its domain
@@ -531,6 +538,7 @@ impl IntQuadQuad {
                 }
             }
         }
+        self.set_turns(&pol);
         self.internal_set_next_and_previous()
     }
 

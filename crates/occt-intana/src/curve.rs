@@ -56,6 +56,11 @@ pub struct Curve {
     ax3: Ax3,
     first_parameter: f64,
     last_parameter: f64,
+    /// The ends where the discriminant vanishes: the curve turns back there.
+    turns_inf: bool,
+    turns_sup: bool,
+    /// Whether those ends are taken as the double root they are, see `close_turns`.
+    closed_turns: bool,
 }
 
 impl Default for Curve {
@@ -94,6 +99,9 @@ impl Default for Curve {
             ax3: Ax3::default(),
             first_parameter: 0.0,
             last_parameter: 0.0,
+            turns_inf: false,
+            turns_sup: false,
+            closed_turns: false,
         }
     }
 }
@@ -202,6 +210,9 @@ impl Curve {
         self.restricted_sup = true;
         self.firstbounded = false;
         self.lastbounded = false;
+        self.turns_inf = false;
+        self.turns_sup = false;
+        self.closed_turns = false;
         self.first_parameter = self.domain_inf;
         self.last_parameter =
             if self.two_curves { self.domain_sup + self.domain_sup - self.domain_inf } else { self.domain_sup };
@@ -244,6 +255,30 @@ impl Curve {
     #[inline]
     pub fn set_is_last_open(&mut self, flag: bool) {
         self.lastbounded = flag;
+    }
+    /// Marks the ends of the domain that are among `roots`, the angles where the discriminant vanishes.
+    pub(crate) fn set_turns(&mut self, roots: &[f64]) {
+        let turns = |end: f64| roots.iter().any(|&r| end == r || end == r + (PI + PI));
+        self.turns_inf = turns(self.domain_inf);
+        self.turns_sup = turns(self.domain_sup);
+    }
+    /// Departure from OCCT: where the curve turns back its two heights are one. The discriminant is only as good
+    /// as the root it vanishes at, about 1e-12, and its square root far worse: the two branches of a loop end up
+    /// to 1e-4 apart. If that is more than `tol`, the ends are taken as the double root from now on. Gives the
+    /// angles of the ends that moved.
+    pub fn close_turns(&mut self, tol: f64) -> Vec<f64> {
+        let ends = [(self.turns_inf, self.domain_inf), (self.turns_sup, self.domain_sup)];
+        let mut other = *self;
+        other.closed_turns = true;
+        let moved: Vec<f64> = ends
+            .into_iter()
+            .filter(|&(turns, t)| {
+                turns && matches!((self.value(t), other.value(t)), (Ok(a), Ok(b)) if a.distance(&b) > 0.5 * tol)
+            })
+            .map(|(_, t)| t)
+            .collect();
+        self.closed_turns = !moved.is_empty();
+        moved
     }
     /// SetDomain(): Standard_DomainError when theLast <= theFirst.
     pub fn set_domain(&mut self, first: f64, last: f64) -> Result<()> {
@@ -341,7 +376,9 @@ impl Curve {
             + cos2t * (self.z0_cos_sin + self.z0_cos_sin);
         let mut discriminant = b * b - 4.0 * a * c;
         let tol_d = 2.0 * d_t * (b * d_b - 2.0 * (a * d_c + c * d_a)).abs();
-        if discriminant < tol_d {
+        let turns = self.closed_turns
+            && (self.turns_inf && (th - self.domain_inf).abs() < d_t || self.turns_sup && th == self.domain_sup);
+        if discriminant < tol_d || turns {
             discriminant = 0.0;
         }
         let mut signe_sqrt_dis = signe_sqrt_dis_in;
