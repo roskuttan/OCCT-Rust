@@ -23,6 +23,8 @@ use crate::error::Result;
 const GOOD_ENOUGH: f64 = 5.0e-7;
 /// How closely the new curve follows both surfaces between its nodes.
 const TARGET: f64 = 1.0e-8;
+/// How closely it follows their crossing beside a place where they touch.
+const BESIDE_A_TOUCH: f64 = 5.0e-8;
 const MAX_NODES: usize = 1200;
 /// No two nodes are closer than this.
 const SHORTEST: f64 = 1.0e-6;
@@ -30,6 +32,8 @@ const SHORTEST: f64 = 1.0e-6;
 const BESIDE: f64 = 1.0e-7;
 /// Below this sine of the angle between the surfaces their section is not well defined.
 const MIN_SINE: f64 = 1.0e-5;
+/// Beside a point where they touch it is well enough defined from here on.
+const CERTAIN: f64 = 3.0e-4;
 /// Where the surfaces meet at a smaller sine than this, a curve close to both can be far from
 /// their section.
 const SHALLOW: f64 = 0.05;
@@ -58,6 +62,8 @@ struct Node {
     /// which a surface is only once differentiable.
     dd: [Row; 2],
     on_a_break: bool,
+    /// The surfaces touch here: the second derivatives are taken from the piece next to it.
+    touching: bool,
 }
 
 struct Section<'a> {
@@ -169,6 +175,7 @@ impl Section<'_> {
 
     /// The point on both surfaces that `along` picks, from the parameters `x` nearby.
     fn solve(&self, mut x: Uv4, along: Along) -> Option<(Pnt, Uv4)> {
+        let mut before = f64::INFINITY;
         for _ in 0..20 {
             let a = self.hs[0].d1(x[0], x[1]).ok()?;
             let b = self.hs[1].d1(x[2], x[3]).ok()?;
@@ -194,7 +201,10 @@ impl Section<'_> {
             }
             let step = (a.d1u.multiplied(dx[0]) + a.d1v.multiplied(dx[1])).magnitude()
                 + (b.d1u.multiplied(dx[2]) + b.d1v.multiplied(dx[3])).magnitude();
-            if step < 1.0e-12 * (1.0 + a.p.xyz().modulus()) {
+            // The smaller the angle between the surfaces, the less sure the last digits.
+            let stalled = step < 1.0e-9 && step > 0.5 * before;
+            before = step;
+            if stalled || step < 1.0e-12 * (1.0 + a.p.xyz().modulus()) {
                 if let Along::Coordinate(k, value) = along {
                     x[k] = value;
                 }
@@ -238,7 +248,7 @@ impl Section<'_> {
         } else {
             [self.bend(&uv, &sides, &dir, &duv, 0.0)?; 2]
         };
-        Some(Node { at: row(&Vec3::from_xyz(p.xyz()), &uv), d: row(&dir, &duv), dd, on_a_break })
+        Some(Node { at: row(&Vec3::from_xyz(p.xyz()), &uv), d: row(&dir, &duv), dd, on_a_break, touching: false })
     }
 
     /// The section's second derivative at `uv`, with the surfaces' own taken `beside` it.
@@ -270,6 +280,47 @@ impl Section<'_> {
             return None;
         }
         self.node(Some(Along::Plane(at.p, dir.divided(size))), &at)
+    }
+
+    /// The end of the old curve at `t` where the surfaces touch. Their normals give no direction there;
+    /// the section leaves along one of the two ways in which the surfaces do not curve apart.
+    fn touching_end(&self, t: f64) -> Option<Node> {
+        let at = self.old(t)?;
+        let sides = self.local(&at.uv)?;
+        let (p, q) = (self.hs[0].value(at.uv[0], at.uv[1]).ok()?, self.hs[1].value(at.uv[2], at.uv[3]).ok()?);
+        if p.distance(&q) > TARGET {
+            return None;
+        }
+        let n = sides[0].normal.divided(sides[0].normal.magnitude());
+        let x = sides[0].d1u.divided(sides[0].d1u.magnitude());
+        let y = n.crossed(&x);
+        // How fast the surfaces part along `w`.
+        let part = |w: &Vec3| -> Option<f64> {
+            let mut h = [0.0; 2];
+            for i in 0..2 {
+                let (du, dv) = sides[i].rates(w);
+                let d = self.hs[i].d2(at.uv[2 * i], at.uv[2 * i + 1]).ok()?;
+                h[i] = (d.d2u.multiplied(du * du) + d.d2uv.multiplied(2.0 * du * dv) + d.d2v.multiplied(dv * dv)).dot(&n);
+            }
+            Some(h[0] - h[1])
+        };
+        let (a, c) = (part(&x)?, part(&y)?);
+        let b = 0.25 * (part(&(x + y))? - part(&(x - y))?);
+        // a cos² + 2 b cos sin + c sin² = 0
+        let (mean, half) = (0.5 * (a + c), (0.5 * (a - c)).hypot(b));
+        if half <= 1.0e-9 || mean.abs() >= half {
+            return None;
+        }
+        let (turn, open) = (b.atan2(0.5 * (a - c)), (-mean / half).acos());
+        let dir = [0.5 * (turn + open), 0.5 * (turn - open)]
+            .map(|f| x.multiplied(f.cos()) + y.multiplied(f.sin()))
+            .into_iter()
+            .max_by(|v, w| v.dot(&at.d).abs().total_cmp(&w.dot(&at.d).abs()))?;
+        let dir = if dir.dot(&at.d) < 0.0 { dir.multiplied(-1.0) } else { dir };
+        let ((u1, v1), (u2, v2)) = (sides[0].rates(&dir), sides[1].rates(&dir));
+        let mid = Vec3::from_xyz((p.xyz() + q.xyz()).multiplied(0.5));
+        let d = row(&dir, &[u1, v1, u2, v2]);
+        Some(Node { at: row(&mid, &at.uv), d, dd: [[0.0; 7]; 2], on_a_break: false, touching: true })
     }
 
     /// The parameter values, for each of the four coordinates, where a surface is not smooth or ends.
@@ -342,7 +393,8 @@ impl Section<'_> {
         for k in 0..4 {
             for &v in &breaks[k] {
                 let (fa, fb) = (a.at[3 + k] - v, b.at[3 + k] - v);
-                if fa * fb >= 0.0 {
+                // (An end that lies on it does not cross it.)
+                if fa * fb >= 0.0 || fa.abs().min(fb.abs()) <= 1.0e-12 * (1.0 + v.abs()) {
                     continue;
                 }
                 let (mut lo, mut hi) = (0.0, 1.0);
@@ -374,6 +426,26 @@ impl Section<'_> {
 struct Piece {
     poles: [Row; 6],
     length: f64,
+}
+
+/// Gives a node where the surfaces touch the second derivative that leaves the piece between the two a
+/// quartic.
+fn settle(a: &mut Node, b: &mut Node) {
+    if a.touching == b.touching {
+        return;
+    }
+    let mut h = a.chord(b).magnitude();
+    for _ in 0..4 {
+        let p = Piece::of_length(a, b, h).poles;
+        if b.touching {
+            let p3 = mix([(0.1, &p[0]), (-0.5, &p[1]), (1.0, &p[2]), (0.5, &p[4]), (-0.1, &p[5])]);
+            b.dd = [mix([(20.0 / (h * h), &p3), (-20.0 / (h * h), &b.at), (8.0 / h, &b.d)]); 2];
+        } else {
+            let p2 = mix([(0.1, &p[5]), (-0.5, &p[4]), (1.0, &p[3]), (0.5, &p[1]), (-0.1, &p[0])]);
+            a.dd = [mix([(20.0 / (h * h), &p2), (-20.0 / (h * h), &a.at), (-8.0 / h, &a.d)]); 2];
+        }
+        h = Piece::new(a, b).length;
+    }
 }
 
 impl Piece {
@@ -557,9 +629,20 @@ fn lay(section: &Section, old: &BSplineCurve) -> Option<Vec<Node>> {
     }
 
     let last = ts.len() - 1;
-    let mut nodes: Vec<Node> = (ts.iter().enumerate())
-        .map(|(i, &t)| if i == 0 || i == last { section.end(t) } else { section.node(None, &section.old(t)?) })
-        .collect::<Option<_>>()?;
+    let mut nodes: Vec<Node> = Vec::with_capacity(ts.len());
+    let ends = [f, l].map(|t| section.end(t).or_else(|| section.touching_end(t)));
+    let [Some(start), Some(end)] = ends else { return None };
+    nodes.push(start);
+    for &t in &ts[1..last] {
+        let at = section.old(t)?;
+        // Beside an end where the surfaces touch only the end itself is certain.
+        if (start.touching || end.touching) && section.sine(&at.uv)? < CERTAIN {
+            continue;
+        }
+        nodes.push(section.node(None, &at)?);
+    }
+    nodes.push(end);
+    let last = nodes.len() - 1;
     let mut range = [(f64::INFINITY, f64::NEG_INFINITY); 4];
     for n in &nodes {
         for (range, x) in range.iter_mut().zip(n.uv()) {
@@ -598,14 +681,21 @@ fn lay(section: &Section, old: &BSplineCurve) -> Option<Vec<Node>> {
             if p.distance(&p1) > TARGET || p.distance(&p2) > TARGET {
                 return Some(false);
             }
+            // Beside a place where they touch a curve can be close to both and yet not where they cross.
+            let shallow = section.sine(&uv_of(&at)).is_some_and(|x| x < SHALLOW && x > CERTAIN);
+            if shallow && section.node(None, &piece.guess(s, section.reach))?.place().distance(&p) > BESIDE_A_TOUCH {
+                return Some(false);
+            }
         }
         Some(true)
     };
     let mut out = vec![all[0]];
     let mut open: Vec<Node> = all[1..].iter().rev().copied().collect();
-    while let Some(b) = open.last().copied() {
-        let a = *out.last()?;
+    while let Some(mut b) = open.last().copied() {
+        let mut a = *out.last()?;
+        settle(&mut a, &mut b);
         if good(&a, &b)? {
+            *out.last_mut()? = a;
             out.push(b);
             open.pop();
         } else {
