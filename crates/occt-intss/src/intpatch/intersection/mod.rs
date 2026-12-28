@@ -593,7 +593,8 @@ impl Intersection {
         is_req_to_keep_rline: bool,
     ) -> Result<()> {
         self.path = Path::GeomGeom;
-        let interii = ImpImpIntersection::with(s1, d1, s2, d2, self.my_tol_arc, self.my_tol_tang, is_req_to_keep_rline)?;
+        let interii =
+            ImpImpIntersection::with_crossings_apart(s1, d1, s2, d2, self.my_tol_arc, self.my_tol_tang, is_req_to_keep_rline)?;
         if !interii.is_done() {
             self.done = false;
             return self.param_param_perform(s1, d1, s2, d2, tol_arc, tol_tang, list, typs1, typs2);

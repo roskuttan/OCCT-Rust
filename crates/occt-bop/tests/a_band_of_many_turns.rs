@@ -34,7 +34,7 @@ fn band(turns: f64) -> Shape {
         let way = Dir2d::new(b.0 - a.0, b.1 - a.1).unwrap();
         let c = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(a.0, a.1), way)));
         let long = (b.0 - a.0).hypot(b.1 - a.1);
-        let mut e = MakeEdge::pcurve_vertices_params(&c, &s, &v[i], &v[(i + 1) % 4], 0., long).unwrap();
+        let e = MakeEdge::pcurve_vertices_params(&c, &s, &v[i], &v[(i + 1) % 4], 0., long).unwrap();
         w.add_edge(e.edge().unwrap()).unwrap();
     }
     let f = MakeFace::surface_wire(&s, w.wire().unwrap(), true).unwrap().face_result().unwrap().clone().into_shape();
