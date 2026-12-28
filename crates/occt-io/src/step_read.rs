@@ -1881,7 +1881,6 @@ impl<'a> StepContext<'a> {
             }
         }
 
-        let mut outer_uv_bounds: Option<(f64, f64, f64, f64)> = None;
         let (surf_uf, surf_ul, surf_vf, surf_vl) = surf.bounds();
         let surf_u_span = if surf.is_u_periodic() && surf_uf.is_finite() && surf_ul.is_finite() {
             surf_ul - surf_uf
@@ -1894,12 +1893,20 @@ impl<'a> StepContext<'a> {
             0.0
         };
 
-        for (wi, (_, edges)) in edge_loops.into_iter().enumerate() {
-            let wire = build_wire_and_pcurves(&face_fwd, &surf, &edges, sing_tol)?;
-            if wi == 0 {
-                outer_uv_bounds = wire_uv_bounds(&wire, &face_fwd);
-            } else if let (Some((ou0, ou1, ov0, ov1)), Some((wu0, wu1, wv0, wv1))) =
-                (outer_uv_bounds, wire_uv_bounds(&wire, &face_fwd))
+        let mut wires = Vec::with_capacity(edge_loops.len());
+        for (_, edges) in edge_loops {
+            wires.push(build_wire_and_pcurves(&face_fwd, &surf, &edges, sing_tol)?);
+        }
+        let bounds: Vec<_> = wires.iter().map(|w| wire_uv_bounds(w, &face_fwd)).collect();
+        // The outline is the loop that reaches farthest: a file may name another one, or none.
+        let reach = |b: &(f64, f64, f64, f64)| (b.1 - b.0) * (b.3 - b.2);
+        let outer = (0..bounds.len()).rev().filter(|&i| bounds[i].is_some()).max_by(|&i, &j| {
+            let of = |i: usize| bounds[i].as_ref().map_or(0.0, reach);
+            of(i).total_cmp(&of(j))
+        });
+        for (wi, wire) in wires.iter().enumerate() {
+            if let (Some((ou0, ou1, ov0, ov1)), Some((wu0, wu1, wv0, wv1)), true) =
+                (outer.and_then(|o| bounds[o]), bounds[wi], outer != Some(wi))
             {
                 let du = if surf_u_span > 1e-9 {
                     let target_u = 0.5 * (ou0 + ou1);
@@ -2891,6 +2898,10 @@ fn try_analytic_iso_pcurve(
     }
 
     // Verify linearity AND 3D accuracy across all points including endpoints.
+    // (A line along u or v may be as far off as a coarse file is. One across both is the image only of a curve
+    // that is straight there: a short edge bends little enough to pass for it, but is then off its surface.)
+    let across = (du_dt * dt).abs() > 1e-4 && (dv_dt * dt).abs() > 1e-4;
+    let allowed = if across { precision::confusion() } else { 1e-5 };
     for k in 0..=8 {
         let t = first + (k as f64 / 8.0) * dt;
         let p3 = c3d.d0(t).ok()?;
@@ -2909,7 +2920,7 @@ fn try_analytic_iso_pcurve(
             v = v.clamp(vf, vl);
         }
         let ps = surf.d0(u, v).ok()?;
-        if p3.distance(&ps) > 1e-5 {
+        if p3.distance(&ps) > allowed {
             return None;
         }
     }
@@ -3935,7 +3946,7 @@ fn build_wire_and_pcurves(
                             let cur_in =
                                 oriented_edge_uv_at(cur_e, face_fwd, 0.1).unwrap_or(cur_start);
                             let v_pole = prev_end.y();
-                            let cur_stays_on_pole = (cur_in.y() - v_pole).abs() < 1e-5;
+                            let cur_stays_on_pole = (cur_in.y() - cur_start.y()).abs() < 1e-5;
                             let du_mod = unwrap_periodic_delta(cur_start.x() - prev_end.x(), u_span);
                             if cur_stays_on_pole {
                                 ((prev_end.x() - cur_start.x()) / u_span).round() * u_span

@@ -12,7 +12,6 @@ use occt_geom::{
     Curve, GeomCurve, GeomSurface, SphericalSurface, Surface, SurfaceOfRevolution,
 };
 use occt_gp::{precision, Ax1, Ax2, Ax3, Dir, Pnt, Vec3};
-use occt_shapeanalysis::shape_analysis::outer_wire;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp::{self, Explorer};
 use occt_topo::topods::Iterator as TIter;
@@ -1336,7 +1335,8 @@ impl StepWriter {
         }
 
         let outer_addr = if raw_wires.len() > 1 {
-            let ow = outer_wire(face);
+            // (By how far it reaches: telling it by its turning sense needs its edges in order.)
+            let ow = occt_brepbuilder::tools::outer_wire(face).unwrap_or_default();
             if !ow.is_null() {
                 Some(ow.tshape_addr())
             } else {

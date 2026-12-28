@@ -15,7 +15,7 @@
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
-use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
+use occt_geom::geom2d::{Curve2d, HCurve2d};
 use occt_geom::{Curve, GeomAdaptorSurface, GeomCurve, HCurve, SphericalSurface, Surface, SurfaceType};
 use occt_gp::{precision, Ax3, Dir, Pnt, Sphere, Vec3};
 use occt_intss::intsurf::quadric::Quadric;
