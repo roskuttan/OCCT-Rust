@@ -21,6 +21,8 @@ pub struct ALine {
     indf: i32,
     indl: i32,
     svtx: Vec<Point>,
+    /// See `keep_crossings_apart`.
+    apart: bool,
 }
 deref_base!(ALine);
 
@@ -35,6 +37,7 @@ impl ALine {
             indf: 0,
             indl: 0,
             svtx: Vec::new(),
+            apart: false,
         }
     }
     /// Curve()
@@ -44,6 +47,13 @@ impl ALine {
     /// Closes the loop where its two branches end apart (`Curve::close_turns`); the angles of the ends that moved.
     pub(crate) fn close_turns(&mut self, tol: f64) -> Vec<f64> {
         self.curv.close_turns(tol)
+    }
+    /// Departure from OCCT, whose `compute_vertex_parameters` makes one of two vertices 1e-5 apart in the parameter
+    /// (7e-5 mm on a circle of 7 mm). Where the seams of two surfaces cross the section a hair apart, the short
+    /// piece between them went missing, and the faces were not split along the section at all. With this set only
+    /// vertices within their own tolerances are one.
+    pub(crate) fn keep_crossings_apart(&mut self) {
+        self.apart = true;
     }
     pub fn add_vertex(&mut self, pnt: &Point) {
         self.svtx.push(pnt.clone());
@@ -199,9 +209,13 @@ impl ALine {
         // on a regular stretch `|p1 - p2| < PCONFUSION` implies `d3 ~ PCONFUSION * avg_speed`,
         // whereas near an IntAna_Curve turning point (`|dP/dp| -> inf`) two distinct boundary
         // crossings millimetres/microns apart in 3D can still lie within `PCONFUSION` in parameter.
+        let apart = self.apart;
         let mut avg_speed_cache: Option<f64> = None;
         let mut max_merge_dist = |a: &Point, b: &Point, curv: &AnaCurve| -> f64 {
             let base = a.tolerance() + b.tolerance() + tol;
+            if apart {
+                return base;
+            }
             let span = param_max_on_line - param_min_on_line;
             if !span.is_finite() || span <= 1e-12 {
                 return f64::INFINITY;

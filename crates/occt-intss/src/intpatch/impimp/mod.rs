@@ -50,11 +50,13 @@ pub struct ImpImpIntersection {
     oppo: bool,
     spnt: Vec<Point>,
     slin: Vec<Line>,
+    /// See `ALine::keep_crossings_apart`.
+    apart: bool,
 }
 
 impl Default for ImpImpIntersection {
     fn default() -> Self {
-        ImpImpIntersection { my_done: IntStatus::Fail, empt: true, tgte: false, oppo: false, spnt: Vec::new(), slin: Vec::new() }
+        ImpImpIntersection { my_done: IntStatus::Fail, empt: true, tgte: false, oppo: false, spnt: Vec::new(), slin: Vec::new(), apart: false }
     }
 }
 
@@ -104,6 +106,21 @@ impl ImpImpIntersection {
         is_req_to_keep_rline: bool,
     ) -> Result<Self> {
         let mut r = Self::default();
+        r.perform(s1, d1, s2, d2, tol_arc, tol_tang, is_req_to_keep_rline)?;
+        Ok(r)
+    }
+
+    /// `with`, but crossings with the two boundaries farther apart than their tolerances stay two.
+    pub(crate) fn with_crossings_apart(
+        s1: &Surface,
+        d1: &mut TopolTool,
+        s2: &Surface,
+        d2: &mut TopolTool,
+        tol_arc: f64,
+        tol_tang: f64,
+        is_req_to_keep_rline: bool,
+    ) -> Result<Self> {
+        let mut r = ImpImpIntersection { apart: true, ..Self::default() };
         r.perform(s1, d1, s2, d2, tol_arc, tol_tang, is_req_to_keep_rline)?;
         Ok(r)
     }
@@ -394,6 +411,9 @@ impl ImpImpIntersection {
         }
 
         for l in self.slin.iter_mut() {
+            if let (true, Line::A(a)) = (self.apart, &mut *l) {
+                a.keep_crossings_apart();
+            }
             match l.arc_type() {
                 IType::Walking => {}
                 _ => l.compute_vertex_parameters(tol_arc)?,
