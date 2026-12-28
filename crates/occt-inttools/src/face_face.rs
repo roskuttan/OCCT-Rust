@@ -32,6 +32,7 @@ use crate::curve::Curve3d;
 use crate::error::{Error, Result};
 use crate::exact_section::{self, Refined};
 use crate::helpers::{cmax, cmin};
+use crate::past_a_pole;
 use crate::pnt_on_face::{PntOn2Faces, PntOnFace};
 use crate::tools::Tools;
 use crate::wline_tool::WLineTool;
@@ -498,6 +499,22 @@ impl FaceFace {
             }
         }
 
+        // A surface close beside a pole of a sphere: the section is taken with the sphere turned out of the way.
+        if (type1 == SurfaceType::Sphere) != (type2 == SurfaceType::Sphere)
+            && self.perform_past_a_pole(
+                (&face1, &face2),
+                GeomAdaptorSurface::with_bounds(&s1_orig, u1f, u1l, v1f, v1l, 0.0, 0.0)?,
+                GeomAdaptorSurface::with_bounds(&s2_orig, u2f, u2l, v2f, v2l, 0.0, 0.0)?,
+                type1 == SurfaceType::Sphere,
+                ctx,
+            )?
+        {
+            if b_reverse {
+                self.swap_sides();
+            }
+            return Ok(());
+        }
+
         let sa1 = SurfaceAdaptor::Geom(hs1.clone());
         let sa2 = SurfaceAdaptor::Geom(hs2.clone());
         // IntTools_TopolTool, whose sampling overrides decide IntPatch's start points.
@@ -607,6 +624,70 @@ impl FaceFace {
             }
         }
         Ok(())
+    }
+
+    /// The section of a sphere, the first surface or the second, with a surface that passes close beside one of
+    /// its poles. Gives false, with nothing changed, where it does not or where that cannot be done.
+    fn perform_past_a_pole(
+        &mut self,
+        faces: (&Face, &Face),
+        hs1: GeomAdaptorSurface,
+        hs2: GeomAdaptorSurface,
+        is_first: bool,
+        ctx: &mut Context,
+    ) -> Result<bool> {
+        let (ball, other) = if is_first { (&hs1, &hs2) } else { (&hs2, &hs1) };
+        let Some(turned) = past_a_pole::turned_away(ball, other) else {
+            return Ok(false);
+        };
+        let mut inner = FaceFace::new();
+        inner.set_parameters(self.my_approx, self.my_approx1, self.my_approx2, self.my_tol_approx);
+        inner.set_fuzzy_value(self.my_fuzzy_value);
+        if is_first {
+            inner.perform(&turned, faces.1, ctx)?;
+        } else {
+            inner.perform(faces.0, &turned, ctx)?;
+        }
+        if !inner.my_is_done || inner.my_tangent_faces {
+            return Ok(false);
+        }
+        let wanted = if is_first { self.my_approx1 } else { self.my_approx2 };
+        let Some(curves) = past_a_pole::turned_back(&inner.my_seq_of_curve, ball, is_first, wanted)? else {
+            return Ok(false);
+        };
+        let sphere = ball.sphere()?;
+        let mut points = vec![];
+        for p in &inner.my_pnts {
+            let (mut p1, mut p2) = (p.p1().clone(), p.p2().clone());
+            let (own, face) = if is_first { (&mut p1, faces.0) } else { (&mut p2, faces.1) };
+            let at = *own.pnt();
+            let (u, v) = elslib::sphere_parameters(sphere.position(), sphere.radius(), &at);
+            if !ctx.is_point_in_on_face(face, &Pnt2d::new(u, v))? {
+                continue;
+            }
+            own.init(face.clone(), at, u, v);
+            points.push(PntOn2Faces::new(p1, p2));
+        }
+        self.my_seq_of_curve = curves;
+        self.my_pnts = points;
+        self.compute_tol_reached3d(&hs1, &hs2, ctx)?;
+        self.my_hs1 = Some(hs1);
+        self.my_hs2 = Some(hs2);
+        self.my_is_done = true;
+        Ok(true)
+    }
+
+    /// Gives what was found with the faces in the order they were asked for.
+    fn swap_sides(&mut self) {
+        for ic in &mut self.my_seq_of_curve {
+            let c1 = ic.first_curve2d().cloned();
+            let c2 = ic.second_curve2d().cloned();
+            ic.set_first_curve2d(c2);
+            ic.set_second_curve2d(c1);
+        }
+        for p2f in &mut self.my_pnts {
+            *p2f = PntOn2Faces::new(p2f.p2().clone(), p2f.p1().clone());
+        }
     }
 
     /// Lays every section curve that is not where its surfaces cross again, exactly.
@@ -2703,7 +2784,7 @@ fn sphere_axis_distance(sph: &occt_gp::Sphere, c3d: &HCurve, fprm: f64, lprm: f6
     Some(best)
 }
 
-fn build_adaptive_sphere_pcurve(
+pub(crate) fn build_adaptive_sphere_pcurve(
     sph: &occt_gp::Sphere,
     hs: &GeomAdaptorSurface,
     c3d: &HCurve,
@@ -2730,6 +2811,27 @@ fn build_adaptive_sphere_pcurve(
         let p = c3d.d0(t).ok()?;
         let (u, v) = elslib::sphere_parameters(pos, rad, &p);
         uvs.push(Pnt2d::new(u, v));
+    }
+    // Which way round it goes beside a pole only shows once the samples are close enough to follow the turn.
+    let turned = |a: &Pnt2d, b: &Pnt2d| {
+        elclib::in_period(b.x() - a.x(), -std::f64::consts::PI, std::f64::consts::PI).abs() > 0.35
+    };
+    for _ in 0..40 {
+        let mut i = 0;
+        let before = ts.len();
+        while i + 1 < ts.len() && ts.len() < 385 {
+            if turned(&uvs[i], &uvs[i + 1]) && ts[i + 1] - ts[i] > 1.0e-11 * total_dt {
+                let tm = 0.5 * (ts[i] + ts[i + 1]);
+                let (u, v) = elslib::sphere_parameters(pos, rad, &c3d.d0(tm).ok()?);
+                ts.insert(i + 1, tm);
+                uvs.insert(i + 1, Pnt2d::new(u, v));
+                i += 1;
+            }
+            i += 1;
+        }
+        if ts.len() == before {
+            break;
+        }
     }
 
     let unwrap_from_mid = |pts: &mut [Pnt2d]| {
@@ -2806,9 +2908,11 @@ fn build_adaptive_sphere_pcurve(
         let mut m = 0.0_f64;
         for &f in &[0.25, 0.5, 0.75] {
             let tm = t0 + (t1 - t0) * f;
+            // (How far the curve itself is off the sphere is no fault of its image there.)
             if let (Ok(uv), Ok(p3)) = (pc.value(tm), c3d.d0(tm)) {
-                if let Ok(q) = surf.d0(uv.x(), uv.y()) {
-                    m = m.max(q.distance(&p3));
+                let (u, v) = elslib::sphere_parameters(pos, rad, &p3);
+                if let (Ok(q), Ok(foot)) = (surf.d0(uv.x(), uv.y()), surf.d0(u, v)) {
+                    m = m.max(q.distance(&foot));
                 }
             }
         }
