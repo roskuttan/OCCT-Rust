@@ -530,6 +530,7 @@ impl FaceFace {
         }
         self.my_intersector
             .set_tolerances(tol_arc, tol_tang, uv_max_step, deflection);
+        self.my_intersector.set_on_quadric(1.0e-7);
 
         if !matches!(
             type1,

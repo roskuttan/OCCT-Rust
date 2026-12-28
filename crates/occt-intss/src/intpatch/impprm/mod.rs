@@ -46,6 +46,7 @@ pub struct ImpPrmIntersection {
     my_is_start_pnt: bool,
     my_u_start: f64,
     my_v_start: f64,
+    on_quadric: Option<f64>,
 }
 
 /// gp_Vec::SetLinearForm(A1, V1, A2, V2)
@@ -462,6 +463,11 @@ impl ImpPrmIntersection {
     pub fn new() -> ImpPrmIntersection {
         ImpPrmIntersection::default()
     }
+    /// How closely a walked point lies on the quadric. OCCT takes 1e-6, or 2e-6 of a radius; beside a saddle of
+    /// the other surface that is enough to take the walk across to the section's other branch.
+    pub fn set_on_quadric(&mut self, tol: f64) {
+        self.on_quadric = Some(tol);
+    }
 
     /// SetStartPoint(U, V): the interior search starts from (U, V) instead of sampling the domain.
     pub fn set_start_point(&mut self, u: f64, v: f64) {
@@ -575,7 +581,8 @@ impl ImpPrmIntersection {
         let a_local_pas = if reversed { get_local_step(surf1, pas)? } else { get_local_step(surf2, pas)? };
 
         let mut func = SurfFunction::new(&quad);
-        func.set_tolerance(quadric_tool::tolerance(&quad)?);
+        let on_quadric = quadric_tool::tolerance(&quad)?;
+        func.set_tolerance(self.on_quadric.map_or(on_quadric, |t| on_quadric.min(t)));
         let mut afunc = ArcFunction::new();
         afunc.set_quadric(&quad);
         let psurf: &'a Surface = if reversed { surf1 } else { surf2 };

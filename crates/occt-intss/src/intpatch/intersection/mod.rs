@@ -64,6 +64,7 @@ pub struct Intersection {
     my_v1_start: f64,
     my_u2_start: f64,
     my_v2_start: f64,
+    on_quadric: Option<f64>,
 }
 
 impl Default for Intersection {
@@ -85,6 +86,7 @@ impl Default for Intersection {
             my_v1_start: 0.0,
             my_u2_start: 0.0,
             my_v2_start: 0.0,
+            on_quadric: None,
         }
     }
 }
@@ -137,6 +139,11 @@ impl Intersection {
         r.my_tol_tang = tol_tang;
         r.perform_self(s1, d1, tol_arc, tol_tang)?;
         Ok(r)
+    }
+    /// How closely the points walked on a quadric lie on it, where OCCT's own limit is wider
+    /// (`ImpPrmIntersection::set_on_quadric`).
+    pub fn set_on_quadric(&mut self, tol: f64) {
+        self.on_quadric = Some(tol);
     }
 
     /// SetTolerances(TolArc, TolTang, UVMaxStep, Fleche), with OCCT's clamping.
@@ -694,9 +701,9 @@ impl Intersection {
             // the surface they are given, so they get copies of D1/D2 (re-borrowed for the local surfaces); OCCT
             // does not read D1/D2 again after this call, so their cursors need not come back.
             let (mut c1, mut c2) = (d1.clone(), d2.clone());
-            engines::impprm(&ns1, &mut c1, &ns2, &mut c2, start, ta, tt, fl, st)?
+            engines::impprm(&ns1, &mut c1, &ns2, &mut c2, start, ta, tt, fl, st, self.on_quadric)?
         } else {
-            engines::impprm(s1, d1, s2, d2, start, ta, tt, fl, st)?
+            engines::impprm(s1, d1, s2, d2, start, ta, tt, fl, st, self.on_quadric)?
         };
         if r.done {
             self.done = true;

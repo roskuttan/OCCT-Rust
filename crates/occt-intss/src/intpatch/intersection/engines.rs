@@ -100,10 +100,14 @@ pub(super) fn impprm<'a>(
     tol_tang: f64,
     fleche: f64,
     uv_max_step: f64,
+    on_quadric: Option<f64>,
 ) -> Result<EngineOut> {
     let mut ip = ImpPrmIntersection::new();
     if let Some((u, v)) = start {
         ip.set_start_point(u, v);
+    }
+    if let Some(tol) = on_quadric {
+        ip.set_on_quadric(tol);
     }
     ip.perform(s1, d1, s2, d2, tol_arc, tol_tang, fleche, uv_max_step)?;
     let mut r = EngineOut { done: ip.is_done(), ..Default::default() };
