@@ -1495,7 +1495,12 @@ impl PaveFiller {
                             tol_v = p_on_c.distance(&bt::pnt(&av));
                         }
                     }
-                    on_line = Some(t);
+                    // Departure from OCCT: a contact that runs along an edge for a while is no point. Its vertex
+                    // would swallow the gap between two sections which end where the contact begins, millimetres
+                    // wide. They get vertices of their own there, and those split the edge.
+                    if tol_v <= 1e-3 || tol_v <= 0.01 * length_of(ic) {
+                        on_line = Some(t);
+                    }
                 }
             }
         }
@@ -2200,4 +2205,12 @@ impl PaveFiller {
             }
         }
     }
+}
+
+/// Roughly how long a section is.
+fn length_of(ic: &Curve3d) -> f64 {
+    let (Ok(Some((t1, t2, p1, p2))), Some(c)) = (ic.bounds(), ic.curve()) else {
+        return 0.0;
+    };
+    c.d0(0.5 * (t1 + t2)).map_or(0.0, |m| p1.distance(&m) + m.distance(&p2))
 }
