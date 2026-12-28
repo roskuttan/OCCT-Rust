@@ -132,8 +132,6 @@ closed form or an independent quadrature, not against OCCT.
 
 **Known gaps:**
 
-- Wide rounds over an earlier narrow one are refused where the wide radius is less than about 1.3 times the narrow one,
-  in either order: the ball of the narrow one turns too sharply along the crease.
 - A round along a cylinder's end is refused where the cylinder's seam crosses the middle of that edge.
 - A corner where convex and concave rounds mix, as at every edge of a stepped block, is refused.
 - A round is refused where a corner takes away a whole short piece of its edge, such as the bit between a cylinder's
