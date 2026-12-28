@@ -210,9 +210,6 @@ fn arc_through(s: &Shape, p: &Pnt, n: &Vec3) -> Vec<Edge> {
 fn check(name: &str, solid: &Shape, edges: &[Edge], arc: &Arc2, blend: Blend, convex: bool) {
     let name = format!("{name}, {blend:?}, {} pieces", edges.len());
     assert!(!edges.is_empty(), "{name}: no edge");
-    if matches!(blend, Blend::Conic(..)) && edges.len() > 1 {
-        return;
-    }
     let shape = match blend {
         Blend::Chamfer(d) => {
             let mut mk = MakeChamfer::new(solid.clone());

@@ -23,7 +23,7 @@ use occt_topo::{Builder as BRepBuilder, Edge, Face, IndexedDataMapOfShapeListOfS
 use crate::chfi3d::rim_loop::{curve2, curve3, edges_of, plane_normal, same, to_solid_like, volume, with_edges, NewEdge};
 use crate::chfi3d::solid_builder::{ChamferEdgeSpec, FilletEdgeSpec, FilletHistory};
 use crate::chfi3d::sphere_grid::{on_grid, with_turned_grids};
-use crate::chfi3d::blend_section::BlendSection;
+use crate::chfi3d::blend_section::{BlendSection, SectionBlend};
 use crate::error::{Error, Result};
 
 const TOL: f64 = 1e-7;
@@ -645,8 +645,17 @@ pub(crate) fn fillet_turned(input: &Shape, specs: &[FilletEdgeSpec]) -> Result<(
     if specs.iter().any(|s| s.variable || s.r1 != first.r1 || s.r2 != first.r1 || s.section.is_some() != first.section.is_some()) {
         return Err(no("rounds of one radius"));
     }
-    if first.section.is_some() && specs.len() > 1 {
-        return Err(no("a section along an arc in one piece"));
+    if let Some(s) = &first.section {
+        // The pieces of one arc, as a pole or a seam on it cuts it, ask for the same.
+        let same_face = |f: &Option<Face>| match (f, &s.ref_face) {
+            _ if s.d1 == s.d2 => true,
+            (Some(f), Some(g)) => f.as_shape().is_same(g.as_shape()),
+            _ => false,
+        };
+        let same = |o: &SectionBlend| o.section == s.section && o.d1 == s.d1 && o.d2 == s.d2 && same_face(&o.ref_face);
+        if !specs[1..].iter().all(|o| o.section.as_ref().is_some_and(same)) {
+            return Err(no("sections of one size"));
+        }
     }
     all_arcs(specs.iter().map(|s| &s.edge))?;
     with_turned_grids(input, specs, |s| s.edge.clone(), |input, specs| {
