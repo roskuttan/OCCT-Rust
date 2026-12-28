@@ -1464,11 +1464,12 @@ pub fn write_step(shape: &Shape, product_name: &str) -> Result<String> {
     let pds = w.emit(&format!("PRODUCT_DEFINITION_SHAPE('','',#{pd})"));
 
     // Units (mm + rad + steradian) and geometric representation context with the shape's
-    // uncertainty: 1e-6, or the largest edge tolerance when that is larger. STEP carries no
+    // uncertainty: 1e-7, or the largest edge tolerance when that is larger. Said to be coarser than
+    // it is, a shape would come back with what lies a hair apart in it touching. STEP carries no
     // tolerance per edge, and a reader needs it to see that curves written as meeting do meet.
     // (Vertex tolerances are left out: one vertex a Boolean leaves wide would coarsen every
     // tolerance read back.)
-    let mut uncertainty_mm = 1e-6f64;
+    let mut uncertainty_mm = precision::confusion();
     let mut ex = Explorer::find(shape, ShapeEnum::Edge);
     while ex.more() {
         let t = bt::tolerance_edge(&Edge::from_shape_unchecked(ex.current().clone()));
@@ -1482,7 +1483,7 @@ pub fn write_step(shape: &Shape, product_name: &str) -> Result<String> {
     let sol_ang_unit = w.emit("( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() )");
     let uncertainty = w.emit(&format!(
         "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{len_unit},'distance_accuracy_value','confusion accuracy')",
-        if uncertainty_mm == 1e-6 { "1.E-6".to_string() } else { fmt_real(uncertainty_mm) }
+        fmt_real(uncertainty_mm)
     ));
     let geom_ctx = w.emit(&format!(
         "( GEOMETRIC_REPRESENTATION_CONTEXT(3) \
