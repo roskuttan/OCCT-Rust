@@ -11698,6 +11698,9 @@ fn run_general_ops(
     raw_specs: Vec<(Edge, OpParams)>,
 ) -> Result<(Shape, FilletHistory)> {
     let _volumes = VolumesInScope::enter();
+    if let Some(done) = build_section_rims(input, &raw_specs)? {
+        return Ok(done);
+    }
     let mut prepared = prepare_specs(input, raw_specs)?;
     for sp in &prepared {
         if matches!(sp.op, OpParams::Chamfer { section: Some(_), .. })
@@ -12350,6 +12353,43 @@ fn run_general_ops(
     }
 
     finish(current, gen_tracks, mod_tracks)
+}
+
+/// Blends around flat faces with free-form walls (see [`super::section_rim`]), if every one has a section of
+/// its own. `None` if any edge is left over.
+fn build_section_rims(input: &Shape, raw: &[(Edge, OpParams)]) -> Result<Option<(Shape, FilletHistory)>> {
+    use super::section_rim::{build, is_free_form};
+    let mut left = Vec::with_capacity(raw.len());
+    for (e, op) in raw {
+        let OpParams::Chamfer { section: Some(s), method: ChamfMethod::TwoDist, d1, d2, .. } = op else {
+            return Ok(None);
+        };
+        if (d1 - d2).abs() > 1e-9 || !(*d1 > 1e-6) {
+            return Ok(None);
+        }
+        left.push((e.clone(), s, *d1));
+    }
+    if !left.iter().any(|x| is_free_form(&x.0)) {
+        return Ok(None);
+    }
+    let mut current = unwrap_single_solid(input.clone())?;
+    let mut made: Vec<(Shape, Vec<Shape>)> = Vec::new();
+    let mut changed: Vec<(Shape, Vec<Shape>)> = Vec::new();
+    while let Some((_, s, d)) = left.first() {
+        let (s, d) = (*s, *d);
+        let alike: Vec<Edge> = left.iter().filter(|x| x.1 == s && (x.2 - d).abs() < 1e-9).map(|x| x.0.clone()).collect();
+        let Some(done) = build(&current, &alike, s, d)? else { return Ok(None) };
+        left.retain(|x| !done.blends.iter().any(|b| b.0.is_same(x.0.as_shape())));
+        for (old, new) in done.changed {
+            match made.iter_mut().chain(&mut changed).flat_map(|t| &mut t.1).find(|s| s.is_same(&old)) {
+                Some(s) => *s = new,
+                None => changed.push((old, vec![new])),
+            }
+        }
+        made.extend(done.blends.into_iter().map(|(e, f)| (e, vec![f])));
+        current = done.shape;
+    }
+    Ok(finish(current, made, changed).ok())
 }
 
 /// All blends at once without cutting (see [`super::section_body`]), if every one has a section of its

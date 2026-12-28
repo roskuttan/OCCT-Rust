@@ -57,33 +57,33 @@ pub(crate) struct Built {
     pub changed: Vec<(Shape, Shape)>,
 }
 
-fn same(a: &Vertex, b: &Vertex) -> bool {
+pub(super) fn same(a: &Vertex, b: &Vertex) -> bool {
     a.as_shape().is_same(b.as_shape())
 }
 
 /// An edge of the solid.
-struct Side {
-    e: Edge,
-    v: [Vertex; 2],
+pub(super) struct Side {
+    pub e: Edge,
+    pub v: [Vertex; 2],
     /// Its direction, if it is straight.
     dir: Option<Vec3>,
     /// The faces it bounds, and whether each goes along it forward.
-    faces: Vec<(usize, bool)>,
+    pub faces: Vec<(usize, bool)>,
 }
 
 /// A face of the solid, with its outward normal if it is flat.
-struct Flat {
-    f: Face,
-    normal: Option<Vec3>,
+pub(super) struct Flat {
+    pub f: Face,
+    pub normal: Option<Vec3>,
 }
 
-struct Solid {
-    sides: Vec<Side>,
-    faces: Vec<Flat>,
+pub(super) struct Solid {
+    pub sides: Vec<Side>,
+    pub faces: Vec<Flat>,
 }
 
 impl Solid {
-    fn read(shape: &Shape) -> Result<Solid> {
+    pub fn read(shape: &Shape) -> Result<Solid> {
         let mut sides = Vec::new();
         for s in all(shape, ShapeEnum::Edge) {
             let e = to_edge(&s)?.oriented(Orientation::Forward);
@@ -140,14 +140,14 @@ impl Solid {
         Ok(Solid { sides, faces })
     }
 
-    fn at(&self, v: &Vertex) -> Vec<usize> {
+    pub fn at(&self, v: &Vertex) -> Vec<usize> {
         (0..self.sides.len())
             .filter(|i| self.sides[*i].v.iter().any(|w| same(v, w)))
             .collect()
     }
 
     /// From `v` along a straight edge.
-    fn away(&self, side: usize, v: &Vertex) -> Option<Vec3> {
+    pub fn away(&self, side: usize, v: &Vertex) -> Option<Vec3> {
         let s = &self.sides[side];
         s.dir
             .map(|d| if same(&s.v[0], v) { d } else { d.reversed() })
@@ -567,7 +567,7 @@ fn end_in_corner(
 
 /// The face with other edges in its outline: `new` for each edge that is another one now, and
 /// `closing` where a vertex went.
-fn outline<'a>(
+pub(super) fn outline<'a>(
     solid: &Solid,
     f: &Face,
     new: impl Fn(usize) -> Option<&'a Edge>,

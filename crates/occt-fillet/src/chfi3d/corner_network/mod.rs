@@ -2885,11 +2885,13 @@ fn loops(f: &Face, n: usize) -> Result<Vec<Loop>> {
             continue;
         }
         // A wire need not list its edges in the order they follow each other.
+        // They are taken as on the forward face, and so is the side of a seam each one is.
+        let ahead = f.oriented(Orientation::Forward);
         let mut left = Vec::new();
         for e in wire_edges(&w)? {
             let fwd = e.orientation() == Orientation::Forward;
             let (from, to) = top_exp::vertices(&e, true);
-            left.push((uv_samples(&e, fwd, f, n)?, from, to));
+            left.push((uv_samples(&e, fwd, &ahead, n)?, from, to));
         }
         let mut poly: Loop = Vec::new();
         let mut now: Option<((f64, f64), Vertex)> = None;

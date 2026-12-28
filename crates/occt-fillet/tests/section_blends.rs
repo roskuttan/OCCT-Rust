@@ -9,17 +9,17 @@ use std::sync::Arc;
 
 use occt_brepbuilder::{MakeEdge, MakeFace, MakeWire};
 use occt_check::Analyzer;
-use occt_bop::{Common, Cut};
+use occt_bop::{Common, Cut, Fuse};
 use occt_fillet::{BlendSection, FilletShape, MakeFillet, VariableSection};
 use occt_geom::{GeomCurve, Plane, Surface};
-use occt_gp::{Ax2, Ax3, Dir, Pnt, Vec3};
+use occt_gp::{Ax2, Ax3, Dir, Pnt, Trsf, Vec3};
 use occt_gprop::brep_gprop;
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_prim::prism::MakePrism;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp::{self, Explorer};
 use occt_topo::topods::{edge as to_edge, face as to_face, vertex as to_vertex};
-use occt_topo::{Edge, Face, IndexedMapOfShape, Shape, ShapeEnum};
+use occt_topo::{Edge, Face, IndexedMapOfShape, Location, Shape, ShapeEnum};
 
 fn edges(s: &Shape) -> Vec<Edge> {
     let mut map = IndexedMapOfShape::new();
@@ -708,4 +708,185 @@ fn a_corner_with_unlike_angles_keeps_its_creases() {
     assert!((1..=8).all(|i| mk.generated(map.find_key(i)).len() == 1));
     assert!(edges(&b).iter().all(|e| mk.generated(e.as_shape()).len() == 1));
     assert!(faces(&b).iter().all(|f| mk.modified(f.as_shape()).len() == 1));
+}
+
+/// A block with its upright edges smooth, `d` far.
+fn smooth_block(size: (f64, f64, f64), d: f64) -> Shape {
+    let b = MakeBox::new(size.0, size.1, size.2).solid().unwrap().as_shape().clone();
+    let up: Vec<Edge> = edges(&b).into_iter().filter(|e| (edge_mid(e).z() - 0.5 * size.2).abs() < 1e-6).collect();
+    blend_all(&b, &up, &BlendSection::Curvature, d).shape().unwrap().clone()
+}
+
+/// The length of the outline of such a block in its plane, and how far its direction turns: 2π.
+fn outline_length(size: (f64, f64, f64), d: f64) -> f64 {
+    let at = |t: f64| {
+        let s = 1.0 - t;
+        let a = s.powi(4) + 2.0 * t * s.powi(3);
+        let b = t.powi(4) + 2.0 * s * t.powi(3);
+        (a * d, b * d)
+    };
+    let n = 20000;
+    let corner: f64 = (0..n)
+        .map(|i| {
+            let (p, q) = (at(i as f64 / n as f64), at((i + 1) as f64 / n as f64));
+            (p.0 - q.0).hypot(p.1 - q.1)
+        })
+        .sum();
+    2.0 * (size.0 + size.1) - 8.0 * d + 4.0 * corner
+}
+
+#[test]
+fn a_smooth_blend_around_smooth_walls() {
+    let size = (40.0, 26.0, 14.0);
+    let s = smooth_block(size, 8.0);
+    let len = outline_length(size, 8.0);
+    for (sec, area, centroid) in [
+        (BlendSection::Curvature, G2_AREA, G2_CENTROID),
+        // The circular round: 1 − π/4, with its centroid by Pappus.
+        (BlendSection::Elliptic, 1.0 - PI / 4.0, (5.0 / 6.0 - PI / 4.0) / (1.0 - PI / 4.0)),
+    ] {
+        for z in [14.0, 0.0] {
+            let d = 2.0;
+            let top = edges_where(&s, |p| (p.z() - z).abs() < 1e-6);
+            assert_eq!(top.len(), 8);
+            let mk = blend_all(&s, &top, &sec, d);
+            let r = mk.shape().unwrap();
+            assert_valid("rim", r);
+            assert_eq!(faces(r).len(), faces(&s).len() + 8);
+            // Pappus along the outline: each step of it takes the section, shorter by how far it turns.
+            let want = vol_area(&s).0 - area * d * d * (len - 2.0 * PI * centroid * d);
+            assert_close("rim volume", vol_area(r).0, want, 1e-7);
+        }
+        let both = edges_where(&s, |p| p.z().abs() < 1e-6 || (p.z() - 14.0).abs() < 1e-6);
+        let both: Vec<Edge> = both.into_iter().filter(|e| (edge_mid(e).z() - 7.0).abs() > 1.0).collect();
+        assert_eq!(both.len(), 16);
+        let mk = blend_all(&s, &both, &sec, 1.0);
+        let r = mk.shape().unwrap();
+        assert_valid("both rims", r);
+        let want = vol_area(&s).0 - 2.0 * area * (len - 2.0 * PI * centroid);
+        assert_close("both rims volume", vol_area(r).0, want, 1e-7);
+        assert!(both.iter().all(|e| mk.generated(e.as_shape()).len() == 1));
+    }
+}
+
+#[test]
+fn a_smooth_blend_around_the_floor_of_a_smooth_pocket() {
+    let size = (40.0, 26.0, 14.0);
+    let big = MakeBox::from_corners(&Pnt::new(-5.0, -5.0, -5.0), &Pnt::new(45.0, 31.0, 14.0)).solid().unwrap().as_shape().clone();
+    let s = Cut::new(big, smooth_block(size, 8.0)).shape().clone();
+    let floor = edges_where(&s, |p| p.z().abs() < 1e-6 && p.x() > -1.0 && p.x() < 41.0 && p.y() > -1.0 && p.y() < 27.0);
+    assert_eq!(floor.len(), 8);
+    let mk = blend_all(&s, &floor, &BlendSection::Curvature, 2.0);
+    let r = mk.shape().unwrap();
+    assert_valid("floor", r);
+    let want = vol_area(&s).0 + G2_AREA * 4.0 * (outline_length(size, 8.0) - 4.0 * PI * G2_CENTROID);
+    assert_close("floor volume", vol_area(r).0, want, 1e-7);
+}
+
+#[test]
+fn a_blend_around_smooth_walls_is_right_or_refused() {
+    // The outline bends most in the middle of its corners; a setback beyond that has no blend there.
+    let size = (30.0, 20.0, 12.0);
+    for corner in [2.0, 5.0, 9.9] {
+        let s = smooth_block(size, corner);
+        let len = outline_length(size, corner);
+        let top = edges_where(&s, |p| (p.z() - 12.0).abs() < 1e-6);
+        let mut made = 0;
+        for k in 1..=12 {
+            let d = 0.09 * k as f64 * corner;
+            let mut mk = MakeFillet::new(s.clone());
+            for e in &top {
+                mk.add_section(BlendSection::Curvature, d, d, e, None).unwrap();
+            }
+            mk.build();
+            if !mk.is_done() {
+                continue;
+            }
+            made += 1;
+            let r = mk.shape().unwrap();
+            assert_valid("rim", r);
+            let want = vol_area(&s).0 - G2_AREA * d * d * (len - 2.0 * PI * G2_CENTROID * d);
+            assert_close(&format!("corner {corner}, {d}"), vol_area(r).0, want, 1e-7);
+        }
+        assert!((3..12).contains(&made), "corner {corner}: {made}");
+    }
+}
+
+#[test]
+fn a_blend_around_smooth_walls_with_a_hole_beside_it() {
+    let size = (40.0, 26.0, 14.0);
+    let s = smooth_block(size, 8.0);
+    // Straight down, 1 from the front wall, and one in the middle.
+    let near = MakeBox::from_corners(&Pnt::new(18.0, 1.0, -1.0), &Pnt::new(20.0, 3.0, 15.0)).solid().unwrap().as_shape().clone();
+    let far = MakeBox::from_corners(&Pnt::new(18.0, 11.0, -1.0), &Pnt::new(20.0, 13.0, 15.0)).solid().unwrap().as_shape().clone();
+    for (tool, fits) in [(near, false), (far, true)] {
+        let h = Cut::new(s.clone(), tool).shape().clone();
+        let top: Vec<Edge> = edges_where(&h, |p| (p.z() - 14.0).abs() < 1e-6)
+            .into_iter()
+            .filter(|e| !(17.0..21.0).contains(&edge_mid(e).x()) || !(0.5..14.0).contains(&edge_mid(e).y()))
+            .collect();
+        assert_eq!(top.len(), 8);
+        let mut mk = MakeFillet::new(h.clone());
+        for e in &top {
+            mk.add_section(BlendSection::Curvature, 2.0, 2.0, e, None).unwrap();
+        }
+        mk.build();
+        assert_eq!(mk.is_done(), fits);
+    }
+}
+
+#[test]
+fn a_blend_around_an_ellipse() {
+    use occt_geom::Ellipse;
+    let (a, b, h) = (15.0, 8.0, 10.0);
+    let ax2 = Ax2::new(Pnt::new(0.0, 0.0, 0.0), Dir::new(0.0, 0.0, 1.0).unwrap(), Dir::new(1.0, 0.0, 0.0).unwrap()).unwrap();
+    let e = MakeEdge::curve(&Arc::new(occt_geom::Curve::Ellipse(Ellipse::new(ax2, a, b).unwrap()))).unwrap().edge().unwrap().clone();
+    let mut mw = MakeWire::new();
+    mw.add_edge(&e).unwrap();
+    let w = mw.wire().unwrap().clone();
+    let ax3 = Ax3::new(Pnt::new(0.0, 0.0, 0.0), Dir::new(0.0, 0.0, 1.0).unwrap(), Dir::new(1.0, 0.0, 0.0).unwrap()).unwrap();
+    let f = MakeFace::surface_wire(&Arc::new(Surface::Plane(Plane::new(ax3))), &w, true).unwrap().face_result().unwrap().clone();
+    let s = MakePrism::new(f.as_shape(), &Vec3::new(0.0, 0.0, h), false, true).unwrap().shape;
+    let n = 200000;
+    let len: f64 = (0..n)
+        .map(|i| {
+            let t = 2.0 * PI * (i as f64 + 0.5) / n as f64;
+            (a * t.sin()).hypot(b * t.cos()) * 2.0 * PI / n as f64
+        })
+        .sum();
+    for z in [h, 0.0] {
+        let rim = edge_where(&s, |p| (p.z() - z).abs() < 1e-7);
+        let mk = blend_all(&s, &[rim], &BlendSection::Curvature, 2.0);
+        let r = mk.shape().unwrap();
+        assert_valid("ellipse", r);
+        assert_eq!(faces(r).len(), 4);
+        assert_close("ellipse volume", vol_area(r).0, PI * a * b * h - G2_AREA * 4.0 * (len - 4.0 * PI * G2_CENTROID), 1e-7);
+    }
+}
+
+#[test]
+fn a_smooth_blend_around_the_foot_of_a_boss() {
+    // The foot's edges come out of a Boolean, close to the outline of the walls but not on it.
+    let (size, plate) = ((40.0, 26.0, 14.0), (60.0, 50.0, 5.0));
+    let up = |s: &Shape, v: (f64, f64, f64)| {
+        let mut t = Trsf::new();
+        t.set_translation(&Vec3::new(v.0, v.1, v.2));
+        s.moved(&Location::new(&t))
+    };
+    for corner in [3.0, 8.0] {
+        let boss = up(&smooth_block(size, corner), (10.0, 12.0, 4.0));
+        let base = MakeBox::new(plate.0, plate.1, plate.2).solid().unwrap().as_shape().clone();
+        let s = Fuse::new(base, boss).shape().clone();
+        let foot: Vec<Edge> = edges_where(&s, |p| (p.z() - 5.0).abs() < 1e-6 && p.x() > 9.0 && p.x() < 51.0 && p.y() > 11.0 && p.y() < 39.0);
+        assert_eq!(foot.len(), 8);
+        let len = outline_length(size, corner);
+        for d in [0.1, 1.0, 4.0] {
+            let mk = blend_all(&s, &foot, &BlendSection::Curvature, d);
+            let r = mk.shape().unwrap();
+            assert_valid("foot", r);
+            assert_eq!(faces(r).len(), faces(&s).len() + 8);
+            let want = vol_area(&s).0 + G2_AREA * d * d * (len + 2.0 * PI * G2_CENTROID * d);
+            assert_close("foot volume", vol_area(r).0, want, 1e-7);
+        }
+    }
 }
