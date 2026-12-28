@@ -3449,11 +3449,12 @@ fn chain_profile_face(
     d2: f64,
     margin: f64,
     chord_ext: f64,
+    leaning: bool,
 ) -> Result<(Face, Edge)> {
     match section {
         Some(net) => build_section_profile_face(pos, corner_uv, n1_uv, n2_uv, is_convex, r_or_d1, d2, margin, net),
         None => build_profile_face(
-            pos, corner_uv, n1_uv, n2_uv, is_convex, is_fillet, r_or_d1, d2, margin, chord_ext,
+            pos, corner_uv, n1_uv, n2_uv, is_convex, is_fillet, r_or_d1, d2, margin, chord_ext, leaning,
         ),
     }
 }
