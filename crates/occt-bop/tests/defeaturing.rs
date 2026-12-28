@@ -8,7 +8,7 @@ use occt_bop::{Cut, Defeaturing, Fuse, RemoveFeatures};
 use occt_brepbuilder::{MakeEdge, MakeFace, MakeWire};
 use occt_check::Analyzer;
 use occt_classify::brep_class::FaceClassifier;
-use occt_geom::{Circle, Curve, GeomCurve, GeomSurface, Plane, Surface};
+use occt_geom::{BezierCurve, Circle, Curve, GeomCurve, GeomSurface, Plane, Surface};
 use occt_gp::{Ax1, Ax2, Ax3, Dir, Pnt, Pnt2d, Vec3};
 use occt_gprop::{surface_properties, volume_properties};
 use occt_inttools::Context;
@@ -839,4 +839,87 @@ fn defeature_radial_boss_across_both_torus_seams() {
         .unwrap()
         .is_valid_shape()
         .unwrap());
+}
+
+/// Solid of revolution about z under a quarter of an ellipse from the equator `(a, 0)` to the pole
+/// `(0, c)`, as an exact rational arc, with a rod of radius `rod` and length `below` under it.
+fn half_spheroid(a: f64, c: f64, rod: f64, below: f64) -> Shape {
+    let at = |r: f64, z: f64| Pnt::new(r, 0.0, z);
+    let arc = BezierCurve::new_rational(
+        vec![at(a, 0.0), at(a, c), at(0.0, c)],
+        vec![1.0, SQRT_2 / 2.0, 1.0],
+    )
+    .unwrap();
+    let mut edges = vec![MakeEdge::curve_params(&Arc::new(Curve::Bezier(arc)), 0.0, 1.0)
+        .unwrap()
+        .edge()
+        .unwrap()
+        .clone()];
+    let corners = if below > 0.0 {
+        vec![at(0.0, c), at(0.0, -below), at(rod, -below), at(rod, 0.0), at(a, 0.0)]
+    } else {
+        vec![at(0.0, c), at(0.0, 0.0), at(a, 0.0)]
+    };
+    for w in corners.windows(2) {
+        edges.push(MakeEdge::from_points(&w[0], &w[1]).unwrap().edge().unwrap().clone());
+    }
+    let wire = MakeWire::from_edges(&edges).unwrap();
+    let plane = Arc::new(Surface::Plane(Plane::new(
+        Ax3::new(Pnt::new(0.0, 0.0, 0.0), Dir::new(0.0, -1.0, 0.0).unwrap(), Dir::DX).unwrap(),
+    )));
+    let face = MakeFace::surface_wire(&plane, wire.wire().unwrap(), true).unwrap();
+    let axis = Ax1::new(Pnt::new(0.0, 0.0, 0.0), Dir::DZ);
+    let s = MakeRevol::new(face.face_result().unwrap().as_shape(), &axis, TAU, false)
+        .unwrap()
+        .shape;
+    if volume_properties(&s, false, false).unwrap().mass() < 0.0 {
+        s.reversed()
+    } else {
+        s
+    }
+}
+
+/// Area of an ellipsoid of revolution with equator `a` and poles at `c`.
+fn spheroid_area(a: f64, c: f64) -> f64 {
+    let e = (1.0 - (a.min(c) / a.max(c)).powi(2)).sqrt();
+    if a > c {
+        2.0 * PI * a * a * (1.0 + (1.0 - e * e) / e * e.atanh())
+    } else {
+        2.0 * PI * a * a * (1.0 + c / (a * e) * e.asin())
+    }
+}
+
+#[test]
+fn defeature_the_flat_of_a_spheroid() {
+    for (a, c) in [(5.0, 3.0), (3.0, 5.0), (4.0, 3.9), (2.0, 9.0)] {
+        let whole = 4.0 / 3.0 * PI * a * a * c;
+        // Without its flat, half a spheroid closes to the whole one.
+        let half = half_spheroid(a, c, 0.0, 0.0);
+        let flat = nearest_face(&half, Pnt::new(0.3 * a, 0.2 * a, 0.0));
+        let label = format!("half spheroid {a} {c}");
+        run_defeature(&half, &[flat], &label, whole, spheroid_area(a, c));
+
+        // Without the flat ring around the rod, the spheroid goes on until it meets the rod.
+        let rod = 0.4 * a;
+        let on_a_rod = half_spheroid(a, c, rod, c + 2.0);
+        let ring = nearest_face(&on_a_rod, Pnt::new(0.7 * a, 0.0, 0.0));
+        let mut def = Defeaturing::new();
+        def.set_shape(on_a_rod);
+        def.add_faces_to_remove([ring]);
+        def.build();
+        assert!(def.is_done(), "spheroid on a rod {a} {c}: {:?}", def.report());
+        // What the spheroid holds outside the rod's radius, above and below, plus the rod.
+        let outside = 4.0 / 3.0 * PI * a * a * c * (1.0 - 0.4f64 * 0.4).powf(1.5);
+        let rod_part = PI * rod * rod * (c + 2.0) + {
+            // cap over the rod above z = 0: integral of 2 pi r z(r)
+            2.0 / 3.0 * PI * a * a * c * (1.0 - (1.0 - 0.4f64 * 0.4).powf(1.5))
+        };
+        let vol = volume_properties(def.shape(), false, false).unwrap().mass();
+        assert!(
+            (vol - outside - rod_part).abs() < 1e-2,
+            "spheroid on a rod {a} {c}: {vol} instead of {}",
+            outside + rod_part
+        );
+        assert!(Analyzer::new(def.shape(), true).unwrap().is_valid_shape().unwrap());
+    }
 }

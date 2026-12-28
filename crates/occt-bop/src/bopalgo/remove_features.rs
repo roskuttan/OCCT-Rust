@@ -18,9 +18,9 @@ use occt_classify::brep_class::FaceClassifier;
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_geom::{
     Circle, Curve, CylindricalSurface, Ellipse, GeomSurface, HSurface, Plane, SphericalSurface,
-    Surface, SurfaceOfLinearExtrusion,
+    Surface, SurfaceOfLinearExtrusion, SurfaceOfRevolution,
 };
-use occt_gp::{Ax2, Ax3, Dir, Pnt, Pnt2d, Vec3};
+use occt_gp::{Ax1, Ax2, Ax3, Dir, Pnt, Pnt2d, Vec3};
 use occt_gprop::volume_properties;
 use occt_inttools::Context;
 use occt_topo::brep::tool as bt;
@@ -430,11 +430,11 @@ impl RemoveFeatures {
             return Err(BopAlertKind::BuilderFailed);
         }
 
-        // Special case: a single closed sphere remaining (e.g. removing a flat cut from a ball).
+        // Special case: a single closed sphere or spheroid remaining (e.g. removing a flat cut from a ball).
         if targets.len() == 1 {
             if let TargetSupport::Analytic { ref surf, .. } = targets[0] {
-                if let Surface::Sphere(_) = unwrap_surface(surf.as_ref()) {
-                    let result = build_closed_sphere_solid(surf, DEFEAT_TOL)
+                if pole_to_pole(surf.as_ref()).is_some() {
+                    let result = build_closed_solid(surf, DEFEAT_TOL)
                         .ok_or(BopAlertKind::BuilderFailed)?;
                     let result = if orig_neg { result.reversed() } else { result };
                     if let Some(ref mut h) = hist {
@@ -490,7 +490,13 @@ impl RemoveFeatures {
             return Err(BopAlertKind::BuilderFailed);
         }
 
-        let healed = self.select_and_fuse_cells(&solid, split_faces, &targets)?;
+        let kept_faces: Vec<Face> = work_faces
+            .iter()
+            .zip(&is_deleted)
+            .filter(|(_, deleted)| !**deleted)
+            .map(|(f, _)| f.clone())
+            .collect();
+        let healed = self.select_and_fuse_cells(&solid, split_faces, &targets, &kept_faces)?;
         let result = if orig_neg { healed.reversed() } else { healed };
 
         if let Some(ref mut h) = hist {
@@ -504,6 +510,7 @@ impl RemoveFeatures {
         orig_solid: &Shape,
         split_faces: Vec<Shape>,
         targets: &[TargetSupport],
+        kept_faces: &[Face],
     ) -> Result<Shape, BopAlertKind> {
         let mut oriented_faces: Vec<Shape> = Vec::with_capacity(split_faces.len() * 2);
         for f in split_faces {
@@ -525,6 +532,22 @@ impl RemoveFeatures {
         let mut ctx = Context::new();
         let mut kept_cells: Vec<Shape> = Vec::new();
 
+        // Points in the material just under the kept faces. The cell that holds one belongs to the
+        // result, or that kept face would no longer bound it.
+        let mut orig_bb = BndBox::new();
+        let _ = brep_bnd_lib::add(orig_solid, &mut orig_bb, false);
+        let orig_diag = box_diagonal(&orig_bb);
+        let nudge = (orig_diag * 1.0e-3).clamp(1.0e-4, 1.0e-2);
+        let mut under_kept: Vec<Pnt> = Vec::new();
+        for f in kept_faces {
+            for (q, n) in cell_face_interior_samples(&mut orig_clf, orig_diag, f, &mut ctx) {
+                let under = q.translated(&n.multiplied(-nudge));
+                if orig_clf.perform(&under, 1.0e-4).is_ok() && orig_clf.state() == State::In {
+                    under_kept.push(under);
+                }
+            }
+        }
+
         for cell in bs.areas() {
             let Ok(gp) = volume_properties(cell, false, false) else {
                 continue;
@@ -535,12 +558,7 @@ impl RemoveFeatures {
             }
             let mut cbb = BndBox::new();
             let _ = brep_bnd_lib::add(cell, &mut cbb, false);
-            let cell_diag = cbb
-                .get()
-                .map(|(x0, y0, z0, x1, y1, z1)| {
-                    ((x1 - x0).powi(2) + (y1 - y0).powi(2) + (z1 - z0).powi(2)).sqrt()
-                })
-                .unwrap_or(1.0);
+            let cell_diag = box_diagonal(&cbb);
             let Ok(mut cell_clf) = SolidClassifier::new(cell) else {
                 continue;
             };
@@ -615,6 +633,10 @@ impl RemoveFeatures {
                 }
             }
 
+            let accept = accept
+                || under_kept.iter().any(|p| {
+                    cell_clf.perform(p, 1.0e-4).is_ok() && cell_clf.state() == State::In
+                });
             if accept {
                 kept_cells.push(cell.clone());
             }
@@ -900,12 +922,120 @@ fn canonize_surface(surf: HSurface, face: &Face) -> (HSurface, f64) {
                         }
                     }
                 }
+                Curve::Ellipse(ell) => {
+                    if let Some(ns) = Spheroid::of_revolution(&rs.axis(), ell).and_then(|s| s.surface()) {
+                        let flip = normal_alignment_sign(orig.as_ref(), ns.as_ref(), face);
+                        return (ns, flip);
+                    }
+                }
                 _ => {}
             }
             (surf, 1.0)
         }
         _ => (surf, 1.0),
     }
+}
+
+/// An ellipse turned about one of its own axes: closed like a sphere, with a pole at either end.
+struct Spheroid {
+    center: Pnt,
+    /// Axis of revolution.
+    axis: Dir,
+    /// Direction of the meridian's half with positive radius.
+    radial: Dir,
+    /// Radius of the equator.
+    equator: f64,
+    /// Distance from the centre to a pole.
+    pole: f64,
+}
+
+impl Spheroid {
+    fn of(surf: &Surface) -> Option<Self> {
+        let Surface::Revolution(rs) = unwrap_surface(surf) else {
+            return None;
+        };
+        let Curve::Ellipse(ell) = unwrap_curve(rs.basis_curve().as_ref()) else {
+            return None;
+        };
+        Self::of_revolution(&rs.axis(), ell)
+    }
+
+    fn of_revolution(axis: &Ax1, ell: &Ellipse) -> Option<Self> {
+        let dir = *axis.direction();
+        if occt_gp::Lin::new(*axis).distance(ell.location()) >= 1.0e-5 {
+            return None;
+        }
+        let (x, y) = (*ell.position().x_direction(), *ell.position().y_direction());
+        let (radial, equator, pole) = if y.is_parallel(&dir, 1.0e-6) {
+            (x, ell.major_radius(), ell.minor_radius())
+        } else if x.is_parallel(&dir, 1.0e-6) {
+            (y, ell.minor_radius(), ell.major_radius())
+        } else {
+            return None;
+        };
+        Some(Self { center: *ell.location(), axis: dir, radial, equator, pole })
+    }
+
+    /// The whole surface, its own normal pointing outwards.
+    fn surface(&self) -> Option<HSurface> {
+        let (axis, radial) = (Vec3::from_dir(&self.axis), Vec3::from_dir(&self.radial));
+        // Parameters rise along the axis on the side of `radial`; the longer half axis comes first.
+        let (x, y) = if self.equator >= self.pole {
+            (radial, axis)
+        } else {
+            (axis.multiplied(-1.0), radial)
+        };
+        let ax = Ax2::new(self.center, Dir::from_vec(x.crossed(&y)).ok()?, Dir::from_vec(x).ok()?).ok()?;
+        let ell = Ellipse::new(ax, self.equator.max(self.pole), self.equator.min(self.pole)).ok()?;
+        let turn = Ax1::new(self.center, self.axis);
+        Some(Arc::new(Surface::Revolution(SurfaceOfRevolution::new(
+            Arc::new(Curve::Ellipse(ell)),
+            &turn,
+        ))))
+    }
+
+    /// Parameters of the two poles on the surface made by `surface`.
+    fn meridian_range(&self) -> (f64, f64) {
+        if self.equator >= self.pole {
+            (-FRAC_PI_2, FRAC_PI_2)
+        } else {
+            (0.0, 2.0 * FRAC_PI_2)
+        }
+    }
+}
+
+/// Range along the meridian of a surface that is closed by itself with two poles.
+fn pole_to_pole(surf: &Surface) -> Option<(f64, f64)> {
+    match unwrap_surface(surf) {
+        Surface::Sphere(_) => Some((-FRAC_PI_2, FRAC_PI_2)),
+        Surface::Revolution(_) => Spheroid::of(surf).map(|s| s.meridian_range()),
+        _ => None,
+    }
+}
+
+/// Signed distance (positive outside) from `(px, py)` to the ellipse with half axes `a` along x
+/// and `b` along y, and the outward unit normal at the nearest point.
+fn ellipse_dist_and_normal(a: f64, b: f64, px: f64, py: f64) -> (f64, f64, f64) {
+    let mut t = (py / b).atan2(px / a);
+    for _ in 0..8 {
+        let (st, ct) = t.sin_cos();
+        let dx = a * ct - px;
+        let dy = b * st - py;
+        let fp = -a * st * dx + b * ct * dy;
+        let fpp = -a * ct * dx + a * a * st * st - b * st * dy + b * b * ct * ct;
+        if fpp.abs() < 1.0e-18 {
+            break;
+        }
+        let dt = fp / fpp;
+        t -= dt;
+        if dt.abs() < 1.0e-12 {
+            break;
+        }
+    }
+    let (st, ct) = t.sin_cos();
+    let inv_n = 1.0 / ((ct / a).powi(2) + (st / b).powi(2)).sqrt();
+    let (nx, ny) = (ct / a * inv_n, st / b * inv_n);
+    ((px - a * ct) * nx + (py - b * st) * ny, nx, ny)
 }
 
 fn is_analytic_surface(surf: &Surface) -> bool {
@@ -918,12 +1048,14 @@ fn is_analytic_surface(surf: &Surface) -> bool {
         Surface::LinearExtrusion(les) => {
             matches!(unwrap_curve(les.basis_curve().as_ref()), Curve::Ellipse(_))
         }
+        Surface::Revolution(_) => Spheroid::of(surf).is_some(),
         _ => false,
     }
 }
 
-fn build_closed_sphere_solid(surf: &HSurface, tol: f64) -> Option<Shape> {
-    let face = MakeFace::surface_bounds(surf, 0.0, TAU, -FRAC_PI_2, FRAC_PI_2, tol)
+fn build_closed_solid(surf: &HSurface, tol: f64) -> Option<Shape> {
+    let (v0, v1) = pole_to_pole(surf.as_ref())?;
+    let face = MakeFace::surface_bounds(surf, 0.0, TAU, v0, v1, tol)
         .ok()?
         .face_result()
         .ok()?
@@ -1025,39 +1157,31 @@ fn surface_dist_and_normal(surf: &Surface, orient_sign: f64, p: Pnt) -> Option<(
             let v = Vec3::from_points(ax.location(), &p);
             let px = v.dot(&xd);
             let py = v.dot(&yd);
-            let mut t = (py / b).atan2(px / a);
-            for _ in 0..8 {
-                let (st, ct) = t.sin_cos();
-                let dx = a * ct - px;
-                let dy = b * st - py;
-                let fp = -a * st * dx + b * ct * dy;
-                let fpp = -a * ct * dx + a * a * st * st - b * st * dy + b * b * ct * ct;
-                if fpp.abs() < 1.0e-18 {
-                    break;
-                }
-                let dt = fp / fpp;
-                t -= dt;
-                if dt.abs() < 1.0e-12 {
-                    break;
-                }
-            }
-            let (st, ct) = t.sin_cos();
-            let ex = a * ct;
-            let ey = b * st;
-            let mut n2 = xd.multiplied(ct / a).added(&yd.multiplied(st / b));
-            if n2.normalize().is_err() {
-                return None;
-            }
+            let (sd, nx, ny) = ellipse_dist_and_normal(a, b, px, py);
+            let n2 = xd.multiplied(nx).added(&yd.multiplied(ny));
             let dir_sgn = if Vec3::from_dir(ax.direction()).dot(&Vec3::from_dir(les.direction())) >= 0.0 {
                 1.0
             } else {
                 -1.0
             };
             let sgn = orient_sign * dir_sgn;
-            let sd_out = (px - ex) * (ct / a) + (py - ey) * (st / b);
-            let inv_n = 1.0 / ((ct / a).powi(2) + (st / b).powi(2)).sqrt();
-            let sd = (sd_out * inv_n) * sgn;
-            Some((sd, n2.multiplied(sgn)))
+            Some((sd * sgn, n2.multiplied(sgn)))
+        }
+        Surface::Revolution(_) => {
+            let sp = Spheroid::of(surf)?;
+            let axis = Vec3::from_dir(&sp.axis);
+            let v = Vec3::from_points(&sp.center, &p);
+            let z = v.dot(&axis);
+            let rad = v.subtracted(&axis.multiplied(z));
+            let r = rad.magnitude();
+            let e_r = if r < 1.0e-12 {
+                Vec3::from_dir(&sp.radial)
+            } else {
+                rad.multiplied(1.0 / r)
+            };
+            let (sd, nr, nz) = ellipse_dist_and_normal(sp.equator, sp.pole, r, z);
+            let n = e_r.multiplied(nr).added(&axis.multiplied(nz));
+            Some((sd * orient_sign, n.multiplied(orient_sign)))
         }
         _ => None,
     }
@@ -1172,6 +1296,16 @@ fn surfaces_coincident(a: &Surface, sa: f64, b: &Surface, sb: f64) -> bool {
                 };
             (s1 - s2).abs() < 1.0e-5
         }
+        (Surface::Revolution(_), Surface::Revolution(_)) => {
+            let (Some(s1), Some(s2)) = (Spheroid::of(a), Spheroid::of(b)) else {
+                return false;
+            };
+            s1.center.distance(&s2.center) < 1.0e-5
+                && s1.axis.is_parallel(&s2.axis, 1.0e-6)
+                && (s1.equator - s2.equator).abs() < 1.0e-5
+                && (s1.pole - s2.pole).abs() < 1.0e-5
+                && (sa - sb).abs() < 1.0e-5
+        }
         _ => false,
     }
 }
@@ -1229,8 +1363,9 @@ fn make_enlarged_face(surf: &HSurface, bbox: &BndBox, tol: f64) -> Option<Face> 
                 .ok()
                 .cloned()
         }
-        Surface::Sphere(_) => {
-            MakeFace::surface_bounds(surf, 0.0, TAU, -FRAC_PI_2, FRAC_PI_2, tol)
+        Surface::Sphere(_) | Surface::Revolution(_) => {
+            let (v0, v1) = pole_to_pole(surf.as_ref())?;
+            MakeFace::surface_bounds(surf, 0.0, TAU, v0, v1, tol)
                 .ok()?
                 .face_result()
                 .ok()
@@ -1255,6 +1390,14 @@ fn make_enlarged_face(surf: &HSurface, bbox: &BndBox, tol: f64) -> Option<Face> 
         }
         _ => None,
     }
+}
+
+fn box_diagonal(bb: &BndBox) -> f64 {
+    bb.get()
+        .map(|(x0, y0, z0, x1, y1, z1)| {
+            ((x1 - x0).powi(2) + (y1 - y0).powi(2) + (z1 - z0).powi(2)).sqrt()
+        })
+        .unwrap_or(1.0)
 }
 
 fn cell_face_interior_samples(
