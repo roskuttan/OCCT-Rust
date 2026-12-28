@@ -149,6 +149,7 @@ struct PathStats {
     vertices: usize,
     wpoints: usize,
     root_duplicates: usize,
+    closed_turns: usize,
     agr: Agreement,
     bad: Vec<String>,
 }
@@ -202,6 +203,18 @@ fn perform<'a>(c: &Value, ii: &mut Intersection, s1: &'a SurfaceAdaptor, d1: &mu
             ii.perform_start(s1, d1, s2, d2, st[0], st[1], st[2], st[3], ta, tt)
         }
     }
+}
+
+/// Whether every line starts and ends where the golden's does, within the 1e-4 by which OCCT leaves the two branches
+/// of a loop apart where it turns back. Only the points on the way differ then.
+fn same_ends(c: &Value, port: &[Value]) -> bool {
+    let ol = c["lines"].as_array().unwrap();
+    ol.len() == port.len()
+        && ol.iter().zip(port).filter(|(o, p)| o["ph"] != p["ph"]).all(|(o, p)| {
+            let (o, p) = (fs(&o["pts"]), fs(&p["pts"]));
+            let near = |a: &[f64], b: &[f64]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt() < 1e-4;
+            o.len() >= 7 && p.len() >= 7 && near(&o, &p) && near(&o[o.len() - 7..], &p[p.len() - 7..])
+        })
 }
 
 /// Whether the only difference is duplicate roots that the PutPointsOnLine departure leaves out: every line's
@@ -269,6 +282,7 @@ fn run(name: &str) -> Totals {
         }
         let mut bad = Vec::new();
         let mut agr = Agreement::default();
+        let mut port: Vec<Value> = Vec::new();
         // the self-intersection numbers the arcs of both sides on D1
         let d2 = if common::i(&c["ov"]) == 3 { &d1 } else { &d2 };
         let eq = |w: &str, a: i64, b: i64, bad: &mut Vec<String>| {
@@ -286,7 +300,7 @@ fn run(name: &str) -> Totals {
             eq("nbpts", ii.points().len() as i64, op.len() as i64, &mut bad);
             eq("nblines", ii.sequence_of_line().len() as i64, ol.len() as i64, &mut bad);
             let types = |v: &[Value]| v.iter().map(|l| common::i(&l["type"])).collect::<Vec<_>>();
-            let port: Vec<Value> = ii.sequence_of_line().iter().map(|l| reduce(line_json(l, Some(&d1), Some(d2)))).collect();
+            port = ii.sequence_of_line().iter().map(|l| reduce(line_json(l, Some(&d1), Some(d2)))).collect();
             if types(&port) == types(ol) {
                 ps.same_lines += 1;
             }
@@ -322,6 +336,14 @@ fn run(name: &str) -> Totals {
             // the PutPointsOnLine departure (occt-inttools/tests/ff_tangent_corner.rs)
             ps.root_duplicates += 1;
             continue;
+        } else if ii.is_done()
+            && common::i(&c["dn"]) == 1
+            && bad.iter().all(|b| b.split(':').next().is_some_and(|w| w.ends_with(".ph") || w.ends_with(".pts")))
+            && same_ends(c, &port)
+        {
+            // the close_turns departure (occt-bop/tests/a_countersink_in_a_thin_wall.rs)
+            ps.closed_turns += 1;
+            continue;
         }
         for b in bad {
             ps.bad.push(format!("{tag}: {b}"));
@@ -340,8 +362,8 @@ fn run(name: &str) -> Totals {
     }
     for (p, s) in &t.paths {
         eprintln!(
-            "  {p}: {} cases, {} agree fully, {} with duplicate roots left out, {} same line count/types, {} lines, {} vertices, {} WLine points; {} values, {} bit-identical, worst {} ulps {}",
-            s.cases, s.agreed, s.root_duplicates, s.same_lines, s.lines, s.vertices, s.wpoints, s.agr.compared, s.agr.exact, s.agr.max_ulps, s.agr.worst
+            "  {p}: {} cases, {} agree fully, {} with duplicate roots left out, {} with loops closed, {} same line count/types, {} lines, {} vertices, {} WLine points; {} values, {} bit-identical, worst {} ulps {}",
+            s.cases, s.agreed, s.root_duplicates, s.closed_turns, s.same_lines, s.lines, s.vertices, s.wpoints, s.agr.compared, s.agr.exact, s.agr.max_ulps, s.agr.worst
         );
         for b in s.bad.iter().take(12) {
             eprintln!("    {b}");

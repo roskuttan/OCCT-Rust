@@ -616,6 +616,7 @@ impl Intersection {
                     is_wl_exist = true;
                     // MakeWLine changes the ALine's vertex tolerances; the ALine is not kept, so a copy does.
                     let mut a = a.clone();
+                    atow.close_turns(&mut a)?;
                     atow.make_wline(&mut a, &mut self.slin)?;
                 }
                 _ => {

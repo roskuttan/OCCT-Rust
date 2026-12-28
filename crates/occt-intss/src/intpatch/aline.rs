@@ -41,6 +41,10 @@ impl ALine {
     pub fn curve(&self) -> &AnaCurve {
         &self.curv
     }
+    /// Closes the loop where its two branches end apart (`Curve::close_turns`); the angles of the ends that moved.
+    pub(crate) fn close_turns(&mut self, tol: f64) -> Vec<f64> {
+        self.curv.close_turns(tol)
+    }
     pub fn add_vertex(&mut self, pnt: &Point) {
         self.svtx.push(pnt.clone());
     }
